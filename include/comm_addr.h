@@ -86,7 +86,7 @@ public:
             }
             else
             {
-                if (inet_pton(AF_INET, pAddr, &pHprAddr->SA.sin4.sin_addr) <= 0) return RET_ERROR;
+                if (::inet_pton(AF_INET, pAddr, &pHprAddr->SA.sin4.sin_addr) <= 0) return RET_ERROR;
             }
         }
 #if defined(OS_SUPPORT_IPV6)
@@ -103,7 +103,7 @@ public:
             }
             else
             {
-                if (inet_pton(AF_INET6, pAddr, &pHprAddr->SA.sin6.sin6_addr) <= 0) return RET_ERROR;
+                if (::inet_pton(AF_INET6, pAddr, &pHprAddr->SA.sin6.sin6_addr) <= 0) return RET_ERROR;
             }
         }
 #endif
@@ -195,12 +195,12 @@ public:
 
         if (pHprAddr->SA.sin4.sin_family == AF_INET)
         {
-            return inet_ntop(AF_INET, &pHprAddr->SA.sin4.sin_addr, pBuf, len);
+            return ::inet_ntop(AF_INET, &pHprAddr->SA.sin4.sin_addr, pBuf, len);
         }
 #if defined(OS_SUPPORT_IPV6)
         else if (pHprAddr->SA.sin6.sin6_family == AF_INET6)
         {
-            return inet_ntop(AF_INET6, &pHprAddr->SA.sin6.sin6_addr, pBuf, len);
+            return ::inet_ntop(AF_INET6, &pHprAddr->SA.sin6.sin6_addr, pBuf, len);
         }
 #endif
         return nullptr;
@@ -284,9 +284,9 @@ public:
         {
             return RET_ERROR;
         }
-        if (inet_pton(AF_INET, pSrc, pDst) == 1) return RET_OK;
+        if (::inet_pton(AF_INET, pSrc, pDst) == 1) return RET_OK;
 #if defined(OS_SUPPORT_IPV6)
-        if (inet_pton(AF_INET6, pSrc, pDst) == 1) return RET_OK;
+        if (::inet_pton(AF_INET6, pSrc, pDst) == 1) return RET_OK;
 #endif
         return RET_ERROR;
     }
@@ -303,7 +303,7 @@ public:
 #endif
         )
         {
-            return inet_pton(iAf, pSrc, pDst) == 1 ? RET_OK : RET_ERROR;
+            return ::inet_pton(iAf, pSrc, pDst) == 1 ? RET_OK : RET_ERROR;
         }
         return RET_ERROR;
     }
@@ -314,7 +314,7 @@ public:
         {
             return nullptr;
         }
-        return inet_ntop(iAf, pSrc, pDst, static_cast<unsigned int>(iCnt));
+        return ::inet_ntop(iAf, pSrc, pDst, static_cast<unsigned int>(iCnt));
     }
 };
 

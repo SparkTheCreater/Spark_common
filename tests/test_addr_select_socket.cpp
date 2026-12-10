@@ -321,7 +321,7 @@ COMM_TEST(peer_close_does_not_raise_sigpipe)
 
 COMM_TEST(address_strings_are_thread_local)
 {
-    const int count = 8;
+    static constexpr int count = 8;
     std::atomic<int> ready(0);
     std::atomic<bool> valid(true);
     std::vector<std::thread> threads;
