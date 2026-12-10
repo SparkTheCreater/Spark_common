@@ -1,8 +1,10 @@
 #include "comm_thread.h"
+#include "comm_cpuInfo.h"
 #include "comm_lock.h"
 #include "test_framework.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 
 namespace
@@ -213,6 +215,98 @@ COMM_TEST(scoped_thread_join_and_move)
     }
     COMM_EXPECT_EQ(output, 42);
 }
+
+COMM_TEST(cpu_usage_and_snapshot)
+{
+    double usage = -1.0;
+    COMM_ASSERT_TRUE(comm::GetCpuUsagePercent(usage));
+    COMM_EXPECT_EQ(usage, 0.0);
+    COMM_ASSERT_TRUE(comm::GetCpuUsagePercentInstant(usage, 0));
+    COMM_EXPECT_GE(usage, 0.0);
+    COMM_EXPECT_LE(usage, 100.0);
+    COMM_ASSERT_TRUE(comm::GetCpuUsagePercentAbsolute(usage));
+    COMM_EXPECT_GE(usage, 0.0);
+    COMM_EXPECT_LE(usage, 100.0);
+    COMM_ASSERT_TRUE(comm::GetCpuUsagePercentDelta1s(usage));
+    COMM_EXPECT_GE(usage, 0.0);
+    COMM_EXPECT_LE(usage, 100.0);
+
+    comm::CpuInfoSnapshot child = {};
+    comm::ScopedThread reader;
+    COMM_ASSERT_TRUE(reader.Start([&]
+    {
+        child = comm::GetCpuInfo();
+    }
+    ));
+    const comm::CpuInfoSnapshot self = comm::GetCpuInfo();
+    COMM_ASSERT_TRUE(reader.Join());
+    const comm::CpuInfoSnapshot* const snapshots[] = {&self, &child};
+    for (const auto* snapshot : snapshots)
+    {
+        COMM_EXPECT_TRUE(snapshot->has_usage);
+        COMM_EXPECT_GE(snapshot->usage_percent, 0.0);
+        COMM_EXPECT_LE(snapshot->usage_percent, 100.0);
+        if (!snapshot->has_temp)
+        {
+            COMM_EXPECT_EQ(snapshot->temp_celsius, 0.0);
+        }
+    }
+}
+
+COMM_TEST(cpu_usage_counter_discontinuities)
+{
+    using comm::detail::CpuTimes;
+    using comm::detail::CpuUsageDelta;
+    const CpuTimes baseline = {100, 120, 10};
+    COMM_EXPECT_EQ(CpuUsageDelta(baseline, CpuTimes{110, 125, 25}), 50.0);
+    COMM_EXPECT_EQ(CpuUsageDelta(baseline, baseline), 0.0);
+    COMM_EXPECT_EQ(CpuUsageDelta(baseline, CpuTimes{120, 125, 10}), 0.0);
+    COMM_EXPECT_EQ(CpuUsageDelta(baseline, CpuTimes{99, 125, 30}), 0.0);
+    COMM_EXPECT_EQ(CpuUsageDelta(baseline, CpuTimes{101, 2, 200}), 0.0);
+    COMM_EXPECT_EQ(CpuUsageDelta(baseline, CpuTimes{101, 140, 2}), 0.0);
+    COMM_EXPECT_EQ(CpuUsageDelta(CpuTimes{}, CpuTimes{1, UINT64_MAX, 1}), 0.0);
+}
+
+COMM_TEST(cpu_count_memory_and_cache)
+{
+    COMM_EXPECT_GE(comm::GetLogicalCpuCount(), 1U);
+    comm::MemoryInfo memory = {};
+    COMM_ASSERT_TRUE(comm::GetMemoryInfo(memory));
+    COMM_EXPECT_GT(memory.total_bytes, 0U);
+    COMM_EXPECT_LE(memory.available_bytes, memory.total_bytes);
+    const uint32 line_size = comm::GetCacheLineSize();
+    COMM_EXPECT_GE(line_size, 32U);
+    COMM_EXPECT_EQ(line_size & (line_size - 1), 0U);
+}
+
+#if defined(COMM_OS_LINUX) || defined(COMM_OS_ANDROID)
+COMM_TEST(proc_meminfo_fallback_and_available_zero)
+{
+    struct MemInfoCase
+    {
+        const char* field;
+        uint64 expected_kib;
+    };
+    const MemInfoCase cases[] = {{"", 12}, {"MemAvailable: 0 kB\n", 0}, {"MemAvailable: 101 kB\n", 100}};
+    for (const auto& entry : cases)
+    {
+        FILE* file = std::tmpfile();
+        COMM_ASSERT_TRUE(file != nullptr);
+        const int written = std::fputs("MemTotal: 100 kB\nMemFree: 3 kB\nBuffers: 4 kB\nCached: 5 kB\n", file);
+        const int field_written = std::fputs(entry.field, file);
+        std::rewind(file);
+        comm::MemoryInfo memory = {};
+        const bool parsed = comm::detail::ParseMemInfo(file, memory);
+        const int closed = std::fclose(file);
+        COMM_EXPECT_GE(written, 0);
+        COMM_EXPECT_GE(field_written, 0);
+        COMM_EXPECT_EQ(closed, 0);
+        COMM_EXPECT_TRUE(parsed);
+        COMM_EXPECT_EQ(memory.total_bytes, 100U * 1024);
+        COMM_EXPECT_EQ(memory.available_bytes, entry.expected_kib * 1024);
+    }
+}
+#endif
 
 }
 
