@@ -21,6 +21,9 @@ add_dependencies(test_process comm_test_child)
 add_test(NAME test_process COMMAND test_process $<TARGET_FILE:comm_test_child>)
 set_tests_properties(test_process PROPERTIES TIMEOUT 30)
 
+comm_add_test(test_signal tests/test_signal.cpp)
+set_tests_properties(test_signal PROPERTIES TIMEOUT 30)
+
 if(MINGW)
     target_link_options(test_dylib PRIVATE -municode)
     target_link_options(comm_test_child PRIVATE -municode)
