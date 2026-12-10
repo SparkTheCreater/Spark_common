@@ -1,0 +1,2 @@
+comm_add_test(test_lock_sem_time tests/test_lock_sem_time.cpp)
+set_tests_properties(test_lock_sem_time PROPERTIES TIMEOUT 20)
