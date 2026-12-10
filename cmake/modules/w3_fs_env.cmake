@@ -1,1 +1,5 @@
 list(APPEND COMM_COMMON_SOURCES src/common/comm_path.cpp)
+list(APPEND COMM_POSIX_SOURCES src/posix/comm_fs_posix.cpp)
+list(APPEND COMM_LINUX_SOURCES src/linux/comm_fs_linux.cpp)
+list(APPEND COMM_MACOS_SOURCES src/macos/comm_fs_macos.cpp)
+list(APPEND COMM_WIN_SOURCES src/win/comm_fs_win.cpp)
