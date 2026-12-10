@@ -360,6 +360,13 @@ COMM_TEST(calendar_time)
     COMM_EXPECT_FALSE(Time::UtcTime(INT64_MAX, utc));
     COMM_EXPECT_EQ(utc.tm_year, 70);
     COMM_EXPECT_TRUE(Time::FormatIso8601(INT64_MAX).empty());
+#if defined(COMM_OS_WINDOWS)
+    COMM_EXPECT_TRUE(Time::FormatIso8601(-1).empty());
+    COMM_EXPECT_TRUE(Time::FormatIso8601(32535216000LL).empty());
+#if !defined(_USE_32BIT_TIME_T)
+    COMM_EXPECT_EQ(Time::FormatIso8601(32535215999LL), "3000-12-31T23:59:59Z");
+#endif
+#endif
 
     struct tm local = {};
     COMM_ASSERT_TRUE(Time::LocalTime(86400 * 2, local));

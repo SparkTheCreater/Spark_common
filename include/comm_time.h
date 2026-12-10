@@ -157,13 +157,14 @@ private:
 
     static bool ToTimeT(int64 unix_sec, std::time_t& value)
     {
-        if (!std::numeric_limits<std::time_t>::is_signed && unix_sec < 0)
-        {
-            return false;
-        }
 #if defined(COMM_OS_WINDOWS)
         // The secure CRT accepts the Unix epoch through 3000-12-31T23:59:59Z.
         if (unix_sec < 0 || unix_sec > 32535215999LL)
+        {
+            return false;
+        }
+#else
+        if (!std::numeric_limits<std::time_t>::is_signed && unix_sec < 0)
         {
             return false;
         }
