@@ -255,7 +255,12 @@ COMM_TEST(send_deadline_applies_to_a_blocking_socket)
     COMM_ASSERT_EQ(Socket::ConnectWithTimeout(client.fd, local.Address(), sizeof(local.native), 1000), RET_OK);
     const TestSocket peer(Socket::Accept(listener.fd, nullptr, nullptr));
     COMM_ASSERT_TRUE(peer.fd != COMM_INVALID_SOCKET);
+#if defined(COMM_OS_WINDOWS)
+    // Winsock loopback can buffer the whole write with a nonzero SO_SNDBUF.
+    COMM_ASSERT_EQ(Socket::SetSendBufSize(client.fd, 0), RET_OK);
+#else
     COMM_ASSERT_EQ(Socket::SetSendBufSize(client.fd, 4096), RET_OK);
+#endif
     COMM_ASSERT_EQ(Socket::SetSendTimeout(client.fd, 1000), RET_OK);
     const int32 size = 2 * 1024 * 1024;
     const std::vector<char> input(size, 'x');
