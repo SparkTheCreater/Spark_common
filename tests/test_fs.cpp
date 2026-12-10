@@ -8,7 +8,9 @@
 
 #include <chrono>
 
-#if defined(COMM_OS_POSIX)
+#if defined(COMM_OS_WINDOWS)
+#include "win/win_utf8.h"
+#elif defined(COMM_OS_POSIX)
 #include <unistd.h>
 #endif
 
@@ -274,6 +276,78 @@ COMM_TEST(fs_location_and_errors)
     COMM_EXPECT_FALSE(FileSystem::RemoveAll(Path::Join(temp.path, ".."), &error));
     COMM_EXPECT_EQ(error, ErrorCode::kInvalidArg);
 }
+
+COMM_TEST(fs_remove_all_empty_and_nested_utf8_directories)
+{
+    TempTree temp;
+    COMM_ASSERT_TRUE(!temp.path.empty());
+    const std::string empty = Path::Join(temp.path, u8"空目录");
+    ErrorCode error = ErrorCode::kError;
+    COMM_ASSERT_TRUE(FileSystem::CreateDir(empty));
+    COMM_EXPECT_TRUE(FileSystem::RemoveAll(empty, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kOk);
+    COMM_EXPECT_FALSE(FileSystem::Exists(empty, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kNotFound);
+
+    const std::string tree = Path::Join(temp.path, u8"目录");
+    const std::string nested = Path::Join(tree, u8"子目录");
+    COMM_ASSERT_TRUE(FileSystem::CreateDirs(nested));
+    // On Windows, these entries fill more than one directory enumeration buffer.
+    const std::string prefix(60, 'a');
+    for (int i = 0; i < 128; ++i)
+    {
+        COMM_ASSERT_TRUE(FileSystem::WriteAllText(Path::Join(nested, prefix + std::to_string(i)), ""));
+    }
+    COMM_EXPECT_TRUE(FileSystem::RemoveAll(tree, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kOk);
+    COMM_EXPECT_FALSE(FileSystem::Exists(tree, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kNotFound);
+}
+
+#if defined(COMM_OS_WINDOWS)
+COMM_TEST(fs_remove_all_file_does_not_require_read_sharing)
+{
+    TempTree temp;
+    COMM_ASSERT_TRUE(!temp.path.empty());
+    const std::string file = Path::Join(temp.path, "file");
+    COMM_ASSERT_TRUE(FileSystem::WriteAllText(file, "data"));
+    std::wstring wide;
+    COMM_ASSERT_TRUE(comm::win_detail::Utf8ToWide(file, wide));
+
+    // Permit a new DELETE handle, but no additional data reader.
+    const HANDLE reader = CreateFileW(wide.c_str(), GENERIC_READ, FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    COMM_ASSERT_TRUE(reader != INVALID_HANDLE_VALUE);
+    ErrorCode error = ErrorCode::kError;
+    COMM_EXPECT_TRUE(FileSystem::RemoveAll(file, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kOk);
+    COMM_EXPECT_TRUE(CloseHandle(reader) != FALSE);
+    COMM_EXPECT_FALSE(FileSystem::Exists(file, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kNotFound);
+}
+
+COMM_TEST(fs_remove_all_directory_rejects_existing_delete_access)
+{
+    TempTree temp;
+    COMM_ASSERT_TRUE(!temp.path.empty());
+    const std::string dir = Path::Join(temp.path, "directory");
+    COMM_ASSERT_TRUE(FileSystem::CreateDir(dir));
+    std::wstring wide;
+    COMM_ASSERT_TRUE(comm::win_detail::Utf8ToWide(dir, wide));
+
+    // A handle with DELETE could rename the directory during traversal.
+    const HANDLE handle = CreateFileW(wide.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    COMM_ASSERT_TRUE(handle != INVALID_HANDLE_VALUE);
+    ErrorCode error = ErrorCode::kError;
+    COMM_EXPECT_FALSE(FileSystem::RemoveAll(dir, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kBusy);
+    COMM_EXPECT_TRUE(CloseHandle(handle) != FALSE);
+    COMM_EXPECT_TRUE(FileSystem::IsDir(dir));
+    COMM_EXPECT_TRUE(FileSystem::RemoveAll(dir, &error));
+    COMM_EXPECT_EQ(error, ErrorCode::kOk);
+}
+#endif
 
 #if defined(COMM_OS_POSIX)
 COMM_TEST(fs_remove_all_never_traverses_symlinks)

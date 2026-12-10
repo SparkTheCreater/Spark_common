@@ -246,18 +246,10 @@ ErrorCode VisitDir(const std::wstring& path, const Visitor& visit)
     return error == ERROR_NO_MORE_FILES ? ErrorCode::kOk : MapSystemError(static_cast<int32>(error));
 }
 
-ErrorCode RemoveTree(const std::wstring& path);
+ErrorCode RemoveTree(const std::wstring& path, DWORD attributes);
 
 ErrorCode RemoveChildren(HANDLE directory, const std::wstring& path)
 {
-    // Enumerate the opened directory itself, without resolving the path again.
-    // The second handle needs to share DELETE with the original handle.
-    Handle reader(ReOpenFile(directory, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_DELETE,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT));
-    if (reader.Get() == INVALID_HANDLE_VALUE)
-    {
-        return LastSystemError();
-    }
     struct alignas(FILE_ID_BOTH_DIR_INFO) Buffer
     {
         unsigned char bytes[16384];
@@ -266,7 +258,7 @@ ErrorCode RemoveChildren(HANDLE directory, const std::wstring& path)
     FILE_INFO_BY_HANDLE_CLASS info_class = FileIdBothDirectoryRestartInfo;
     for (;;)
     {
-        if (!GetFileInformationByHandleEx(reader.Get(), info_class, buffer->bytes,
+        if (!GetFileInformationByHandleEx(directory, info_class, buffer->bytes,
                                         static_cast<DWORD>(sizeof(buffer->bytes))))
         {
             const DWORD error = GetLastError();
@@ -281,7 +273,7 @@ ErrorCode RemoveChildren(HANDLE directory, const std::wstring& path)
             const std::wstring name(entry->FileName, entry->FileNameLength / sizeof(wchar_t));
             if (!DotEntry(name.c_str()))
             {
-                const ErrorCode error = RemoveTree(Child(path, name.c_str()));
+                const ErrorCode error = RemoveTree(Child(path, name.c_str()), entry->FileAttributes);
                 if (error != ErrorCode::kOk)
                 {
                     return error;
@@ -296,12 +288,13 @@ ErrorCode RemoveChildren(HANDLE directory, const std::wstring& path)
     }
 }
 
-ErrorCode RemoveTree(const std::wstring& path)
+ErrorCode RemoveTree(const std::wstring& path, DWORD attributes)
 {
-    // Pin each directory against renaming or writes while using its child paths.
-    // OPEN_REPARSE_POINT makes both inspection and deletion operate on the link.
-    Handle handle(CreateFileW(path.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-                              nullptr, OPEN_EXISTING,
+    // FILE_LIST_DIRECTORY is FILE_READ_DATA on a file; request it only for directories.
+    const bool list_directory = TypeOf(attributes) == FileType::kDirectory;
+    const DWORD access = DELETE | FILE_READ_ATTRIBUTES | (list_directory ? FILE_LIST_DIRECTORY : 0);
+    // Pin the opened directory against renaming and open reparse points as leaves.
+    Handle handle(CreateFileW(path.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                               FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (handle.Get() == INVALID_HANDLE_VALUE)
     {
@@ -313,7 +306,13 @@ ErrorCode RemoveTree(const std::wstring& path)
     {
         return LastSystemError();
     }
-    if (TypeOf(info.dwFileAttributes) == FileType::kDirectory)
+    const bool is_directory = TypeOf(info.dwFileAttributes) == FileType::kDirectory;
+    if (is_directory != list_directory)
+    {
+        // The type changed before open; retrying the operation gets fresh attributes.
+        return ErrorCode::kBusy;
+    }
+    if (is_directory)
     {
         const ErrorCode error = RemoveChildren(handle.Get(), path);
         if (error != ErrorCode::kOk)
@@ -585,7 +584,14 @@ bool FileSystem::RemoveAll(const std::string& path, ErrorCode* out_err)
         target = target.compare(0, 2, L"\\\\") == 0 ? L"\\\\?\\UNC\\" + target.substr(2)
                                                       : L"\\\\?\\" + target;
     }
-    return Result(RemoveTree(target), out_err);
+    const DWORD attributes = GetFileAttributesW(target.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+    {
+        const DWORD error = GetLastError();
+        return Result(Missing(error) ? ErrorCode::kOk : MapSystemError(static_cast<int32>(error)),
+                      out_err);
+    }
+    return Result(RemoveTree(target, attributes), out_err);
 }
 
 bool FileSystem::Rename(const std::string& from, const std::string& to, ErrorCode* out_err)
