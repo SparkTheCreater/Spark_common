@@ -1,2 +1,3 @@
 comm_add_test(test_lock_sem_time tests/test_lock_sem_time.cpp)
-set_tests_properties(test_lock_sem_time PROPERTIES TIMEOUT 20)
+comm_add_test(test_thread_cpu tests/test_thread_cpu.cpp)
+set_tests_properties(test_lock_sem_time test_thread_cpu PROPERTIES TIMEOUT 20)
