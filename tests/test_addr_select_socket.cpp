@@ -1,9 +1,15 @@
 #include "comm_addr.h"
+#include "comm_select.h"
 #include "test_framework.h"
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
+#if defined(COMM_OS_POSIX)
+#include <pthread.h>
+#include <signal.h>
+#endif
 
 namespace
 {
@@ -86,6 +92,47 @@ COMM_TEST(address_strings_are_thread_local)
     }
     COMM_EXPECT_TRUE(valid.load());
 }
+
+#if defined(COMM_OS_POSIX)
+void InterruptSelect(int)
+{
+}
+
+COMM_TEST(select_uses_one_timeout_across_interruptions)
+{
+    struct sigaction action = {};
+    struct sigaction original = {};
+    action.sa_handler = InterruptSelect;
+    COMM_ASSERT_EQ(sigemptyset(&action.sa_mask), 0);
+    COMM_ASSERT_EQ(sigaction(SIGUSR1, &action, &original), 0);
+    const pthread_t target = pthread_self();
+    std::atomic<bool> done(false);
+    std::thread interrupter([target, &done]
+    {
+        for (int i = 0; i < 50 && !done.load(); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            pthread_kill(target, SIGUSR1);
+        }
+    });
+    timeval timeout = {0, 30000};
+    const auto start = std::chrono::steady_clock::now();
+    const int32 result = Select::SelectEx(0, nullptr, nullptr, nullptr, &timeout);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    done.store(true);
+    interrupter.join();
+    COMM_EXPECT_EQ(sigaction(SIGUSR1, &original, nullptr), 0);
+    COMM_EXPECT_EQ(result, 0);
+    COMM_EXPECT_EQ(timeout.tv_sec, 0);
+    COMM_EXPECT_EQ(timeout.tv_usec, 0);
+    COMM_EXPECT_GE(elapsed, std::chrono::milliseconds(25));
+    COMM_EXPECT_LT(elapsed, std::chrono::milliseconds(180));
+
+    timeout.tv_usec = -1;
+    COMM_EXPECT_EQ(Select::SelectEx(0, nullptr, nullptr, nullptr, &timeout), RET_ERROR);
+    COMM_EXPECT_EQ(errno, EINVAL);
+}
+#endif
 }
 
 int main()
