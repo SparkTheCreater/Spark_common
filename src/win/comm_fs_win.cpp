@@ -321,7 +321,8 @@ ErrorCode RemoveTree(const std::wstring& path)
             return error;
         }
     }
-    FILE_DISPOSITION_INFO disposition = {TRUE};
+    FILE_DISPOSITION_INFO disposition = {};
+    disposition.DeleteFile = TRUE;
     if (!SetFileInformationByHandle(handle.Get(), FileDispositionInfo, &disposition,
                                     static_cast<DWORD>(sizeof(disposition))))
     {

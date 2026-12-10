@@ -398,7 +398,8 @@ bool FileSystem::RemoveAll(const std::string& path, ErrorCode* out_err)
         return Result(ErrorCode::kInvalidArg, out_err);
     }
     const std::string target = TrimTrailingSlashes(path);
-    const std::string name = target.substr(target.rfind('/') + 1);
+    const size_t slash = target.rfind('/');
+    const std::string name = slash == std::string::npos ? target : target.substr(slash + 1);
     if (name.empty() || DotEntry(name.c_str()))
     {
         return Result(ErrorCode::kInvalidArg, out_err);
