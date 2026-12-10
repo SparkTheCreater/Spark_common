@@ -10,6 +10,10 @@
 #include "comm_types.h"
 #include "comm_netdb.h"
 
+#include <cstring>
+#include <limits>
+#include <string>
+
 #if defined(_WIN32)
 	#include <winsock2.h>
 	#include <ws2tcpip.h>
@@ -18,7 +22,6 @@
 	#include <sys/socket.h>
 	#include <netinet/in.h>
 	#include <arpa/inet.h>
-    #include <string.h>
 #endif
 
 class CommAddr
@@ -72,6 +75,9 @@ public:
 
         if (iAf == AF_INET)
         {
+#if defined(COMM_OS_APPLE)
+            pHprAddr->SA.sin4.sin_len = sizeof(sockaddr_in);
+#endif
             pHprAddr->SA.sin4.sin_family = AF_INET;
             pHprAddr->SA.sin4.sin_port = COMM_Htons(nPort);
             if (pAddr == NULL || strlen(pAddr) == 0)
@@ -86,6 +92,9 @@ public:
 #if defined(OS_SUPPORT_IPV6)
         else if (iAf == AF_INET6)
         {
+#if defined(COMM_OS_APPLE)
+            pHprAddr->SA.sin6.sin6_len = sizeof(sockaddr_in6);
+#endif
             pHprAddr->SA.sin6.sin6_family = AF_INET6;
             pHprAddr->SA.sin6.sin6_port = COMM_Htons(nPort);
             if (pAddr == NULL || strlen(pAddr) == 0)
@@ -109,6 +118,9 @@ public:
     {
         if (pHprAddr == NULL) return RET_ERROR;
         memset(pHprAddr, 0, sizeof(COMM_ADDR_T));
+#if defined(COMM_OS_APPLE)
+        pHprAddr->SA.sin4.sin_len = sizeof(sockaddr_in);
+#endif
         pHprAddr->SA.sin4.sin_family = AF_INET;
         pHprAddr->SA.sin4.sin_port = COMM_Htons(nPort);
         pHprAddr->SA.sin4.sin_addr.s_addr = COMM_Htonl(nAddr);
@@ -118,8 +130,11 @@ public:
 #if defined(OS_SUPPORT_IPV6)
     static int32 MakeAddr6ByInt(uint8 nAddr[16], uint16 nPort, COMM_ADDR_T* pHprAddr)
     {
-        if (pHprAddr == NULL) return RET_ERROR;
+        if (pHprAddr == NULL || nAddr == NULL) return RET_ERROR;
         memset(pHprAddr, 0, sizeof(COMM_ADDR_T));
+#if defined(COMM_OS_APPLE)
+        pHprAddr->SA.sin6.sin6_len = sizeof(sockaddr_in6);
+#endif
         pHprAddr->SA.sin6.sin6_family = AF_INET6;
         pHprAddr->SA.sin6.sin6_port = COMM_Htons(nPort);
         memcpy(pHprAddr->SA.sin6.sin6_addr.s6_addr, nAddr, 16);
@@ -129,43 +144,73 @@ public:
 
     static int32 MakeAddr(void* pSockAddr, int32 iSockAddrLen, COMM_ADDR_T* pHprAddr)
     {
-        if (pSockAddr == NULL || pHprAddr == NULL) return RET_ERROR;
-        memset(pHprAddr, 0, sizeof(COMM_ADDR_T));
-        
-        struct sockaddr* sa = (struct sockaddr*)pSockAddr;
-        if (sa->sa_family == AF_INET)
+        decltype(sockaddr::sa_family) family;
+        const size_t family_offset = offsetof(sockaddr, sa_family);
+        if (!pSockAddr || !pHprAddr || iSockAddrLen <= 0 ||
+            static_cast<size_t>(iSockAddrLen) < family_offset + sizeof(family))
         {
-            if (iSockAddrLen < (int32)sizeof(sockaddr_in)) return RET_ERROR;
-            memcpy(&pHprAddr->SA.sin4, sa, sizeof(sockaddr_in));
+            return RET_ERROR;
+        }
+        std::memcpy(&family, static_cast<const char*>(pSockAddr) + family_offset, sizeof(family));
+        COMM_ADDR_T addr = {};
+        if (family == AF_INET && iSockAddrLen >= static_cast<int32>(sizeof(sockaddr_in)))
+        {
+            std::memcpy(&addr.SA.sin4, pSockAddr, sizeof(addr.SA.sin4));
         }
 #if defined(OS_SUPPORT_IPV6)
-        else if (sa->sa_family == AF_INET6)
+        else if (family == AF_INET6 && iSockAddrLen >= static_cast<int32>(sizeof(sockaddr_in6_comm)))
         {
-            if (iSockAddrLen < (int32)sizeof(sockaddr_in6_comm)) return RET_ERROR;
-            memcpy(&pHprAddr->SA.sin6, sa, sizeof(sockaddr_in6_comm));
+            std::memcpy(&addr.SA.sin6, pSockAddr, sizeof(addr.SA.sin6));
         }
 #endif
+        else
+        {
+            return RET_ERROR;
+        }
+        *pHprAddr = addr;
         return RET_OK;
     }
 
     static const char* GetAddrString(COMM_ADDR_T* pHprAddr)
     {
-        // Not thread safe, consistent with simple implementation requirement for now
-        static char buf[64]; 
-        memset(buf, 0, sizeof(buf));
-        if (!pHprAddr) return NULL;
+        thread_local char buf[64];
+        return GetAddrString(pHprAddr, buf, sizeof(buf));
+    }
+
+    static const char* GetAddrString(const COMM_ADDR_T* pHprAddr, char* pBuf, size_t nBufSize)
+    {
+        if (!pHprAddr || !pBuf || nBufSize == 0)
+        {
+            return nullptr;
+        }
+#if defined(COMM_OS_POSIX)
+        if (nBufSize > static_cast<size_t>((std::numeric_limits<socklen_t>::max)()))
+        {
+            return nullptr;
+        }
+        const socklen_t len = static_cast<socklen_t>(nBufSize);
+#else
+        const size_t len = nBufSize;
+#endif
 
         if (pHprAddr->SA.sin4.sin_family == AF_INET)
         {
-            return inet_ntop(AF_INET, &pHprAddr->SA.sin4.sin_addr, buf, sizeof(buf));
+            return inet_ntop(AF_INET, &pHprAddr->SA.sin4.sin_addr, pBuf, len);
         }
 #if defined(OS_SUPPORT_IPV6)
         else if (pHprAddr->SA.sin6.sin6_family == AF_INET6)
         {
-            return inet_ntop(AF_INET6, &pHprAddr->SA.sin6.sin6_addr, buf, sizeof(buf));
+            return inet_ntop(AF_INET6, &pHprAddr->SA.sin6.sin6_addr, pBuf, len);
         }
 #endif
-        return NULL;
+        return nullptr;
+    }
+
+    static std::string ToString(const COMM_ADDR_T* pHprAddr)
+    {
+        char buf[64];
+        const char* text = GetAddrString(pHprAddr, buf, sizeof(buf));
+        return text ? text : "";
     }
 
     static int32 GetAddr4Int(COMM_ADDR_T* pHprAddr, uint32* nAddr)
@@ -212,7 +257,11 @@ public:
 
     static int32 GetAddrBySockFd(COMM_SOCK_T iSockFd, COMM_ADDR_T* pHprLocal, COMM_ADDR_T* pRemote)
     {
+#if defined(COMM_OS_WINDOWS)
+        int len = sizeof(COMM_ADDR_T);
+#else
         socklen_t len = sizeof(COMM_ADDR_T);
+#endif
         if (pHprLocal)
         {
             memset(pHprLocal, 0, len);
@@ -228,8 +277,13 @@ public:
         return RET_OK;
     }
 
+    // Legacy callers must provide room for either address family.
     static int32 InetPton(const char* pSrc, void* pDst)
     {
+        if (!pSrc || !pDst)
+        {
+            return RET_ERROR;
+        }
         if (inet_pton(AF_INET, pSrc, pDst) == 1) return RET_OK;
 #if defined(OS_SUPPORT_IPV6)
         if (inet_pton(AF_INET6, pSrc, pDst) == 1) return RET_OK;
@@ -237,9 +291,30 @@ public:
         return RET_ERROR;
     }
 
+    static int32 InetPton(int32 iAf, const char* pSrc, void* pDst, size_t nDstSize)
+    {
+        if (!pSrc || !pDst)
+        {
+            return RET_ERROR;
+        }
+        if ((iAf == AF_INET && nDstSize >= sizeof(in_addr))
+#if defined(OS_SUPPORT_IPV6)
+            || (iAf == AF_INET6 && nDstSize >= sizeof(in6_addr))
+#endif
+        )
+        {
+            return inet_pton(iAf, pSrc, pDst) == 1 ? RET_OK : RET_ERROR;
+        }
+        return RET_ERROR;
+    }
+
     static const char* InetNtop(int32 iAf, const unsigned char* pSrc, char* pDst, int iCnt)
     {
-        return inet_ntop(iAf, pSrc, pDst, iCnt);
+        if (!pSrc || !pDst || iCnt <= 0)
+        {
+            return nullptr;
+        }
+        return inet_ntop(iAf, pSrc, pDst, static_cast<unsigned int>(iCnt));
     }
 };
 

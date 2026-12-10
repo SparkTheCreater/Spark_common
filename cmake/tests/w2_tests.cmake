@@ -1,0 +1,1 @@
+comm_add_test(test_addr_select_socket tests/test_addr_select_socket.cpp)
