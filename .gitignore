@@ -1,0 +1,33 @@
+# Build directories
+build/
+build-*/
+out/
+obj/
+cmake-build-*/
+
+# Compiled objects and libraries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# CMake / IDE artifacts
+CMakeCache.txt
+CMakeFiles/
+Testing/
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
