@@ -1,5 +1,6 @@
 #include "comm_lock.h"
 #include "comm_semaphore.h"
+#include "comm_time.h"
 #include "test_framework.h"
 
 #include <atomic>
@@ -320,6 +321,81 @@ COMM_TEST(semaphore_producers_and_consumers)
     COMM_EXPECT_TRUE(posted.load());
     COMM_EXPECT_EQ(received.load(), 300U);
     COMM_EXPECT_FALSE(sem.TryWait());
+}
+
+COMM_TEST(wall_and_monotonic_clocks)
+{
+    COMM_EXPECT_GT(Time::TimeNow(), INT64_C(1700000000000000));
+    const uint32 tick = Time::GetTimeTick();
+    const uint64 tick64 = Time::GetTimeTick64();
+    const uint64 ns = Time::MonotonicNs();
+    const uint64 us = Time::MonotonicUs();
+    const uint64 ms = Time::MonotonicMs();
+    Time::SleepMs(0);
+    Time::SleepMs(20);
+    COMM_EXPECT_GE(static_cast<uint32>(Time::GetTimeTick() - tick), 20U);
+    COMM_EXPECT_GE(Time::GetTimeTick64() - tick64, 20U);
+    COMM_EXPECT_GE(Time::MonotonicNs() - ns, 20000000U);
+    COMM_EXPECT_GE(Time::MonotonicUs() - us, 20000U);
+    COMM_EXPECT_GE(Time::MonotonicMs() - ms, 20U);
+
+    const uint64 start = Time::MonotonicUs();
+    Time::SleepUs(0);
+    Time::SleepUs(1500);
+    COMM_EXPECT_GE(Time::MonotonicUs() - start, 1500U);
+}
+
+COMM_TEST(calendar_time)
+{
+    struct tm utc = {};
+    COMM_ASSERT_TRUE(Time::UtcTime(0, utc));
+    COMM_EXPECT_EQ(utc.tm_year, 70);
+    COMM_EXPECT_EQ(utc.tm_mon, 0);
+    COMM_EXPECT_EQ(utc.tm_mday, 1);
+    COMM_EXPECT_EQ(utc.tm_hour, 0);
+    COMM_EXPECT_EQ(utc.tm_min, 0);
+    COMM_EXPECT_EQ(utc.tm_sec, 0);
+    COMM_EXPECT_STREQ(Time::FormatIso8601(0).c_str(), "1970-01-01T00:00:00Z");
+    COMM_EXPECT_STREQ(Time::FormatIso8601(951782400).c_str(), "2000-02-29T00:00:00Z");
+    COMM_EXPECT_FALSE(Time::UtcTime(INT64_MAX, utc));
+    COMM_EXPECT_EQ(utc.tm_year, 70);
+    COMM_EXPECT_TRUE(Time::FormatIso8601(INT64_MAX).empty());
+
+    struct tm local = {};
+    COMM_ASSERT_TRUE(Time::LocalTime(86400 * 2, local));
+    const std::string iso = Time::FormatIso8601(86400 * 2, false);
+    COMM_ASSERT_EQ(iso.size(), 25U);
+    COMM_EXPECT_TRUE(iso[19] == '+' || iso[19] == '-');
+    COMM_EXPECT_EQ(iso[22], ':');
+    COMM_EXPECT_EQ(iso.substr(11, 2), local.tm_hour < 10 ?
+                   "0" + std::to_string(local.tm_hour) : std::to_string(local.tm_hour));
+}
+
+COMM_TEST(stopwatch_pause_resume_and_reset)
+{
+    comm::Stopwatch watch;
+    COMM_EXPECT_TRUE(watch.IsRunning());
+    Time::SleepMs(3);
+    watch.Stop();
+    COMM_EXPECT_FALSE(watch.IsRunning());
+    const uint64 stopped = watch.ElapsedNs();
+    COMM_EXPECT_GE(stopped, 3000000U);
+    COMM_EXPECT_EQ(watch.ElapsedUs(), stopped / 1000);
+    COMM_EXPECT_EQ(watch.ElapsedMs(), stopped / 1000000);
+    Time::SleepMs(1);
+    watch.Stop();
+    COMM_EXPECT_EQ(watch.ElapsedNs(), stopped);
+
+    watch.Start();
+    Time::SleepMs(2);
+    COMM_EXPECT_GE(watch.ElapsedNs(), stopped + 2000000U);
+    watch.Reset();
+    COMM_EXPECT_FALSE(watch.IsRunning());
+    COMM_EXPECT_EQ(watch.ElapsedNs(), 0U);
+    watch.Restart();
+    COMM_EXPECT_TRUE(watch.IsRunning());
+    Time::SleepMs(2);
+    COMM_EXPECT_GE(watch.ElapsedMs(), 2U);
 }
 
 }
