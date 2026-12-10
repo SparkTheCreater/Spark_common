@@ -1,4 +1,5 @@
 #include "comm_lock.h"
+#include "comm_semaphore.h"
 #include "test_framework.h"
 
 #include <atomic>
@@ -254,6 +255,71 @@ COMM_TEST(call_once_across_threads)
         thread.join();
     }
     COMM_EXPECT_EQ(calls, 1);
+}
+
+COMM_TEST(semaphore_counts_and_timeout)
+{
+    Semaphore sem(2);
+    COMM_EXPECT_TRUE(sem.Wait(0));
+    COMM_EXPECT_TRUE(sem.TryWait());
+    COMM_EXPECT_FALSE(sem.TryWait());
+    const auto start = std::chrono::steady_clock::now();
+    COMM_EXPECT_FALSE(sem.Wait(40));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    COMM_EXPECT_GE(elapsed, std::chrono::milliseconds(40));
+    COMM_EXPECT_LT(elapsed, std::chrono::milliseconds(250));
+
+    Semaphore bounded(3, 2);
+    COMM_EXPECT_FALSE(bounded.Post());
+    COMM_EXPECT_TRUE(bounded.Wait());
+    COMM_EXPECT_TRUE(bounded.Post());
+    COMM_EXPECT_FALSE(bounded.Post());
+    COMM_EXPECT_TRUE(bounded.TryWait());
+    COMM_EXPECT_TRUE(bounded.TryWait());
+    COMM_EXPECT_FALSE(bounded.TryWait());
+
+    Semaphore full(UINT32_MAX, 0);
+    COMM_EXPECT_FALSE(full.Post());
+    COMM_EXPECT_TRUE(full.TryWait());
+    COMM_EXPECT_TRUE(full.Post());
+    COMM_EXPECT_FALSE(full.Post());
+}
+
+COMM_TEST(semaphore_producers_and_consumers)
+{
+    Semaphore sem;
+    std::atomic<unsigned> received(0);
+    std::atomic<bool> posted(true);
+    std::vector<std::thread> threads;
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        threads.emplace_back([&]
+        {
+            for (unsigned step = 0; step < 100 && sem.Wait(2000); ++step)
+            {
+                ++received;
+            }
+        }
+        );
+        threads.emplace_back([&]
+        {
+            for (unsigned step = 0; step < 100; ++step)
+            {
+                if (!sem.Post())
+                {
+                    posted = false;
+                }
+            }
+        }
+        );
+    }
+    for (auto& thread : threads)
+    {
+        thread.join();
+    }
+    COMM_EXPECT_TRUE(posted.load());
+    COMM_EXPECT_EQ(received.load(), 300U);
+    COMM_EXPECT_FALSE(sem.TryWait());
 }
 
 }

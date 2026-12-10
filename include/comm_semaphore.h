@@ -1,80 +1,76 @@
-/*! 
-	\file comm_semaphore.h
-	\brief comm Semaphore Manager.
-    \warning TODO:多平台兼容的semaphore，未实现#if defined(__APPLE__)情况
-*/
-
 #ifndef __COMM_SEMAPHORE_H__
 #define __COMM_SEMAPHORE_H__
 
-#include "comm_types.h"
+#include "comm_platform.h"
 
-#if defined(__linux__) || defined(OS_POSIX)
-#include <semaphore.h>
-#include <time.h>
-#include <errno.h>
-#endif
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 
 class Semaphore
 {
 public:
-    explicit Semaphore(uint32 initial_count = 0)
+    explicit Semaphore(uint32 initial_count = 0) : Semaphore(initial_count, 0)
     {
-#if defined(__linux__) || defined(OS_POSIX)
-        sem_init(&m_sem, 0, initial_count);
-#endif
     }
 
-    ~Semaphore()
+    // Zero disables the user-defined limit, but the count cannot exceed UINT32_MAX.
+    Semaphore(uint32 initial_count, uint32 max_count)
+        : m_max_count(max_count == 0 ? UINT32_MAX : max_count),
+          m_count(initial_count > m_max_count ? m_max_count : initial_count)
     {
-#if defined(__linux__) || defined(OS_POSIX)
-        sem_destroy(&m_sem);
-#endif
     }
 
     bool Wait(uint32 timeout_ms = INFINITE)
     {
-#if defined(__linux__) || defined(OS_POSIX)
-        if (timeout_ms == INFINITE)
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_count == 0)
         {
-            int ret = 0;
-            while ((ret = sem_wait(&m_sem)) == -1 && errno == EINTR);
-            return ret == 0;
+            if (timeout_ms == 0)
+            {
+                return false;
+            }
+            const auto ready = [this]
+            {
+                return m_count != 0;
+            }
+            ;
+            if (timeout_ms == INFINITE)
+            {
+                m_cv.wait(lock, ready);
+            }
+            else if (!m_cv.wait_until(lock, std::chrono::steady_clock::now() +
+                                     std::chrono::milliseconds(timeout_ms), ready))
+            {
+                return false;
+            }
         }
-        else
-        {
-            struct timespec ts = {0, 0};
-            clock_gettime(CLOCK_REALTIME, &ts);
-            uint64 nsec = (uint64)ts.tv_nsec + (uint64)timeout_ms * 1000000;
-            ts.tv_sec += nsec / 1000000000;
-            ts.tv_nsec = nsec % 1000000000;
+        --m_count;
+        return true;
+    }
 
-            int ret = 0;
-            while ((ret = sem_timedwait(&m_sem, &ts)) == -1 && errno == EINTR);
-            return ret == 0;
-        }
-#else
-        return false;
-#endif
+    bool TryWait()
+    {
+        return Wait(0);
     }
 
     bool Post()
     {
-#if defined(__linux__) || defined(OS_POSIX)
-        return sem_post(&m_sem) == 0;
-#else
-        return false;
-#endif
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_count == m_max_count)
+        {
+            return false;
+        }
+        ++m_count;
+        m_cv.notify_one();
+        return true;
     }
 
 private:
-    Semaphore(const Semaphore&) = delete;
-    Semaphore& operator=(const Semaphore&) = delete;
-
-private:
-#if defined(__linux__) || defined(OS_POSIX)
-    sem_t m_sem;
-#endif
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    const uint32 m_max_count;
+    uint32 m_count;
 };
 
 #endif
