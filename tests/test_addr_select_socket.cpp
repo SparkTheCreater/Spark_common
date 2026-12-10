@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <thread>
 #include <vector>
 #if defined(COMM_OS_POSIX)
@@ -182,11 +183,16 @@ COMM_TEST(connect_refused_and_udp_datagrams)
     COMM_EXPECT_EQ(Socket::ConnectWithTimeout(client.fd, local.Address(), sizeof(local.native), -1), RET_ERROR);
     COMM_EXPECT_EQ(Socket::GetLastErrorCode(), comm::ErrorCode::kInvalidArg);
     const auto start = std::chrono::steady_clock::now();
-    const int32 result = Socket::ConnectWithTimeout(client.fd, local.Address(), sizeof(local.native), 3000);
+    const int32 result = Socket::ConnectWithTimeout(client.fd, local.Address(), sizeof(local.native), 5000);
     const auto error = Socket::GetLastErrorCode();
     COMM_EXPECT_EQ(result, RET_ERROR);
     COMM_EXPECT_EQ(error, comm::ErrorCode::kConnRefused);
+#if defined(COMM_OS_WINDOWS)
+    // Windows retries TCP SYN on refused loopback ports for ~2 seconds before reporting WSAECONNREFUSED.
+    COMM_EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(4));
+#else
     COMM_EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+#endif
 #if defined(COMM_OS_POSIX)
     const int flags = fcntl(client.fd, F_GETFL, 0);
     COMM_EXPECT_TRUE(flags >= 0 && (flags & O_NONBLOCK) == 0);

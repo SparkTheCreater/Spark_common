@@ -89,8 +89,13 @@ bool GetHostName(std::string& out_name, ErrorCode* out_err)
         std::vector<char> name(capacity);
         if (::gethostname(name.data(), static_cast<int>(name.size())) != 0)
         {
-            const ErrorCode error = LastSocketError();
-            if (error == ErrorCode::kNameTooLong)
+            const int32 raw_error = RawSocketError();
+            const ErrorCode error = MapSocketError(raw_error);
+            if (error == ErrorCode::kNameTooLong
+#if defined(COMM_OS_WINDOWS)
+                || raw_error == WSAEFAULT
+#endif
+            )
             {
                 continue;
             }

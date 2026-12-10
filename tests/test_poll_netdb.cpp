@@ -9,6 +9,7 @@
 #include "test_framework.h"
 
 #include <chrono>
+#include <cstring>
 #include <type_traits>
 #include <utility>
 
