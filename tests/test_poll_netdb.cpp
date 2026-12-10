@@ -4,6 +4,7 @@
 #error comm_poll.h must not include native networking headers
 #endif
 
+#include "comm_netdb.h"
 #include "comm_socket.h"
 #include "test_framework.h"
 
@@ -123,6 +124,91 @@ COMM_TEST(poll_tcp_read_write_and_close)
     COMM_EXPECT_NE(ready.front().revents & (comm::kPollHup | comm::kPollRead), 0u);
     char data = 0;
     COMM_EXPECT_EQ(Socket::Recvn(client.fd, &data, 1, 1000), 0);
+}
+
+COMM_TEST(network_byte_order_64)
+{
+    const uint64 original = UINT64_C(0x0123456789abcdef);
+    const uint64 network = COMM_Htonll(original);
+    const unsigned char expected[] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+    COMM_EXPECT_EQ(std::memcmp(&network, expected, sizeof(expected)), 0);
+    COMM_EXPECT_EQ(COMM_Ntohll(network), original);
+    COMM_EXPECT_EQ(COMM_Htonll(0), UINT64_C(0));
+    COMM_EXPECT_EQ(COMM_Ntohll(UINT64_MAX), UINT64_MAX);
+}
+
+COMM_TEST(hostname_and_numeric_or_localhost_resolution)
+{
+    comm::ErrorCode error = comm::ErrorCode::kError;
+    std::string hostname;
+    COMM_ASSERT_TRUE(comm::GetHostName(hostname, &error));
+    COMM_EXPECT_FALSE(hostname.empty());
+    COMM_EXPECT_EQ(error, comm::ErrorCode::kOk);
+
+    std::vector<comm::ResolvedAddress> addresses;
+    COMM_ASSERT_TRUE(comm::ResolveHost("127.0.0.1", 8080, addresses, AF_INET, &error));
+    COMM_EXPECT_EQ(error, comm::ErrorCode::kOk);
+    COMM_ASSERT_TRUE(!addresses.empty());
+    for (auto& address : addresses)
+    {
+        COMM_EXPECT_EQ(address.family, AF_INET);
+        COMM_EXPECT_EQ(address.ip, "127.0.0.1");
+        COMM_EXPECT_EQ(address.port, 8080u);
+        COMM_EXPECT_EQ(CommAddr::GetAddrPort(&address.raw), 8080u);
+    }
+
+    COMM_ASSERT_TRUE(comm::ResolveHost("localhost", 80, addresses));
+    COMM_ASSERT_TRUE(!addresses.empty());
+    bool found_local = false;
+    for (const auto& address : addresses)
+    {
+        COMM_EXPECT_EQ(address.port, 80u);
+        found_local = found_local || (address.family == AF_INET && address.ip == "127.0.0.1") ||
+                      (address.family == AF_INET6 && address.ip == "::1");
+    }
+    COMM_EXPECT_TRUE(found_local);
+
+#if defined(OS_SUPPORT_IPV6)
+    COMM_ASSERT_TRUE(comm::ResolveHost("::1", 0, addresses, AF_INET6, &error));
+    COMM_ASSERT_TRUE(!addresses.empty());
+    COMM_EXPECT_EQ(addresses.front().ip, "::1");
+    COMM_EXPECT_EQ(addresses.front().port, 0u);
+#endif
+    const size_t count = addresses.size();
+    COMM_EXPECT_FALSE(comm::ResolveHost("", 80, addresses, 0, &error));
+    COMM_EXPECT_EQ(error, comm::ErrorCode::kInvalidArg);
+    COMM_EXPECT_EQ(addresses.size(), count);
+    COMM_EXPECT_FALSE(comm::ResolveHost("127.0.0.1", 80, addresses, -1, &error));
+    COMM_EXPECT_EQ(error, comm::ErrorCode::kInvalidArg);
+    COMM_EXPECT_FALSE(comm::ResolveHost(std::string("127.0.0.1\0x", 11), 80, addresses, 0, &error));
+    COMM_EXPECT_EQ(error, comm::ErrorCode::kInvalidArg);
+}
+
+COMM_TEST(interfaces_include_up_loopback)
+{
+    std::vector<comm::NetworkInterface> interfaces;
+    comm::ErrorCode error = comm::ErrorCode::kError;
+    COMM_ASSERT_TRUE(comm::GetNetworkInterfaces(interfaces, &error));
+    COMM_EXPECT_EQ(error, comm::ErrorCode::kOk);
+    bool found_loopback = false;
+    for (const auto& nic : interfaces)
+    {
+        COMM_EXPECT_FALSE(nic.name.empty());
+        if (!nic.is_loopback || !nic.is_up)
+        {
+            continue;
+        }
+        for (const auto& address : nic.addresses)
+        {
+            if ((address.family == AF_INET && address.ip == "127.0.0.1") ||
+                (address.family == AF_INET6 && address.ip == "::1"))
+            {
+                COMM_EXPECT_FALSE(address.netmask.empty());
+                found_loopback = true;
+            }
+        }
+    }
+    COMM_EXPECT_TRUE(found_loopback);
 }
 }
 

@@ -3,6 +3,10 @@
 #define __COMM_NETDB_H__
 
 #include "comm_types.h"
+#include "comm_error.h"
+
+#include <string>
+#include <vector>
 
 #if defined(_WIN32)
     #include <winsock2.h>
@@ -100,6 +104,55 @@ inline uint32 COMM_Ntohl(uint32 nNetLong)
     return ntohl(nNetLong);
 }
 
-// HPR_GetAddressInfo etc. placeholder
+inline uint64 COMM_Htonll(uint64 nHostLongLong)
+{
+    if (COMM_Htonl(1) == 1)
+    {
+        return nHostLongLong;
+    }
+    return (static_cast<uint64>(COMM_Htonl(static_cast<uint32>(nHostLongLong))) << 32) |
+           COMM_Htonl(static_cast<uint32>(nHostLongLong >> 32));
+}
+
+inline uint64 COMM_Ntohll(uint64 nNetLongLong)
+{
+    return COMM_Htonll(nNetLongLong);
+}
+
+namespace comm
+{
+struct ResolvedAddress
+{
+    int32 family;
+    int32 sock_type;
+    int32 protocol;
+    std::string ip;
+    uint16 port;
+    COMM_ADDR_T raw;
+};
+
+struct InterfaceAddress
+{
+    int32 family;
+    std::string ip;
+    std::string netmask;
+};
+
+struct NetworkInterface
+{
+    std::string name;
+    std::string description;
+    std::string mac;
+    bool is_up;
+    bool is_loopback;
+    std::vector<InterfaceAddress> addresses;
+};
+
+// Output is replaced on success and left unchanged on error.
+bool GetHostName(std::string& out_name, ErrorCode* out_err = nullptr);
+bool ResolveHost(const std::string& host, uint16 port, std::vector<ResolvedAddress>& out_addrs,
+                 int32 family_hint = 0, ErrorCode* out_err = nullptr);
+bool GetNetworkInterfaces(std::vector<NetworkInterface>& out_interfaces, ErrorCode* out_err = nullptr);
+}
 
 #endif
