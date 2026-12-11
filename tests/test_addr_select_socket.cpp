@@ -180,10 +180,20 @@ COMM_TEST(connect_refused_and_udp_datagrams)
     COMM_ASSERT_TRUE(unlistening.fd != COMM_INVALID_SOCKET && client.fd != COMM_INVALID_SOCKET);
     Loopback local;
     COMM_ASSERT_TRUE(local.Bind(unlistening.fd));
-    COMM_EXPECT_EQ(Socket::ConnectWithTimeout(client.fd, local.Address(), sizeof(local.native), -1), RET_ERROR);
+    Loopback refused = local;
+#if defined(COMM_OS_APPLE)
+    // macOS does not send RST for a bound but non-listening socket: the SYN is
+    // dropped and connect times out. Use an ephemeral port that is truly unbound.
+    {
+        const TestSocket scratch(Socket::CreateNative(AF_INET, SOCK_STREAM, 0));
+        COMM_ASSERT_TRUE(scratch.fd != COMM_INVALID_SOCKET);
+        COMM_ASSERT_TRUE(refused.Bind(scratch.fd));
+    }
+#endif
+    COMM_EXPECT_EQ(Socket::ConnectWithTimeout(client.fd, refused.Address(), sizeof(refused.native), -1), RET_ERROR);
     COMM_EXPECT_EQ(Socket::GetLastErrorCode(), comm::ErrorCode::kInvalidArg);
     const auto start = std::chrono::steady_clock::now();
-    const int32 result = Socket::ConnectWithTimeout(client.fd, local.Address(), sizeof(local.native), 5000);
+    const int32 result = Socket::ConnectWithTimeout(client.fd, refused.Address(), sizeof(refused.native), 5000);
     const auto error = Socket::GetLastErrorCode();
     COMM_EXPECT_EQ(result, RET_ERROR);
     COMM_EXPECT_EQ(error, comm::ErrorCode::kConnRefused);
@@ -261,7 +271,10 @@ COMM_TEST(send_deadline_applies_to_a_blocking_socket)
 #else
     COMM_ASSERT_EQ(Socket::SetSendBufSize(client.fd, 4096), RET_OK);
 #endif
-    COMM_ASSERT_EQ(Socket::SetSendTimeout(client.fd, 1000), RET_OK);
+    // Keep the socket timeout far above the library deadline: this test measures
+    // Sendn's own deadline. On Darwin MSG_DONTWAIT does not stop a blocking send
+    // from blocking, so the socket timeout must not be what bounds the call.
+    COMM_ASSERT_EQ(Socket::SetSendTimeout(client.fd, 5000), RET_OK);
     const int32 size = 2 * 1024 * 1024;
     const std::vector<char> input(size, 'x');
     const auto start = std::chrono::steady_clock::now();
@@ -272,11 +285,15 @@ COMM_TEST(send_deadline_applies_to_a_blocking_socket)
     COMM_EXPECT_EQ(error, comm::ErrorCode::kTimedOut);
     COMM_EXPECT_GE(elapsed, std::chrono::milliseconds(50));
     COMM_EXPECT_LT(elapsed, std::chrono::milliseconds(800));
+#if defined(COMM_OS_POSIX)
+    const int flags = fcntl(client.fd, F_GETFL, 0);
+    COMM_EXPECT_TRUE(flags >= 0 && (flags & O_NONBLOCK) == 0);
+#endif
 #if defined(COMM_OS_WINDOWS)
     DWORD timeout = 0;
     int32 length = sizeof(timeout);
     COMM_EXPECT_EQ(Socket::Getsockopt(client.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, &length), RET_OK);
-    COMM_EXPECT_EQ(timeout, 1000UL);
+    COMM_EXPECT_EQ(timeout, 5000UL);
 #endif
 }
 

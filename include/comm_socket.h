@@ -346,8 +346,9 @@ public:
     COMM_SOCKET_LEGACY(Sendn, (int32 sock, const void* buf, int32 len, int32 timeout_ms = 0),
                        (Legacy(sock), buf, len, timeout_ms))
     // Positive timeout_ms bounds the whole transfer; nonpositive means no deadline.
-    // On Windows a timed operation temporarily sets its direction's socket
-    // timeout; do not perform concurrent I/O or change that option in that direction.
+    // A timed operation temporarily changes the socket mode: nonblocking on POSIX,
+    // its direction's socket timeout on Windows. Do not perform concurrent I/O on
+    // the same socket in that direction while it runs.
     static int32 Sendn(COMM_SOCK_T sock, const void* buf, int32 len, int32 timeout_ms = 0)
     {
         if (!buf || len < 0)
@@ -604,6 +605,24 @@ private:
             const int32 result = TransferLoop(sock, input, output, len, deadline, option);
             const int32 error = GetLastError();
             if (comm::socket_detail::SetIoTimeout(sock, option, original) != RET_OK && result >= 0)
+            {
+                return RET_ERROR;
+            }
+            return Finish(result, error);
+        }
+#endif
+#if defined(COMM_OS_POSIX)
+        if (timeout_ms > 0)
+        {
+            int original_mode = 0;
+            bool restore = false;
+            if (comm::socket_detail::BeginNonBlock(sock, original_mode, restore) != RET_OK)
+            {
+                return RET_ERROR;
+            }
+            const int32 result = TransferLoop(sock, input, output, len, deadline, 0);
+            const int32 error = GetLastError();
+            if (restore && comm::socket_detail::RestoreMode(sock, original_mode) != RET_OK && result >= 0)
             {
                 return RET_ERROR;
             }

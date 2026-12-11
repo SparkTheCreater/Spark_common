@@ -95,7 +95,10 @@ inline int32 SetNonBlock(COMM_SOCK_T sock, bool enabled)
     return flags == desired ? RET_OK : ::fcntl(sock, F_SETFL, desired);
 }
 
-inline int32 BeginConnect(COMM_SOCK_T sock, int& original_mode, bool& restore)
+// Darwin's send() ignores MSG_DONTWAIT on a blocking socket, so a transfer with
+// a deadline must switch the socket to nonblocking mode for the duration of the
+// call. The original mode is restored before returning.
+inline int32 BeginNonBlock(COMM_SOCK_T sock, int& original_mode, bool& restore)
 {
     original_mode = ::fcntl(sock, F_GETFL, 0);
     if (original_mode == -1)
@@ -106,9 +109,19 @@ inline int32 BeginConnect(COMM_SOCK_T sock, int& original_mode, bool& restore)
     return restore ? ::fcntl(sock, F_SETFL, original_mode | O_NONBLOCK) : RET_OK;
 }
 
-inline int32 RestoreConnect(COMM_SOCK_T sock, int original_mode)
+inline int32 RestoreMode(COMM_SOCK_T sock, int original_mode)
 {
     return ::fcntl(sock, F_SETFL, original_mode);
+}
+
+inline int32 BeginConnect(COMM_SOCK_T sock, int& original_mode, bool& restore)
+{
+    return BeginNonBlock(sock, original_mode, restore);
+}
+
+inline int32 RestoreConnect(COMM_SOCK_T sock, int original_mode)
+{
+    return RestoreMode(sock, original_mode);
 }
 
 inline bool ConnectPending(int32 error)
