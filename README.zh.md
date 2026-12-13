@@ -89,7 +89,7 @@ int main()
 | Poll、DNS 与网卡枚举 | [`comm_poll.h`](include/comm_poll.h)、[`comm_netdb.h`](include/comm_netdb.h) | `comm`；字节序转换为 header-only |
 | 路径、文件、环境变量与系统信息 | [`comm_fs.h`](include/comm_fs.h)、[`comm_env.h`](include/comm_env.h) | `comm` |
 | 动态库、子进程与退出信号 | [`comm_dylib.h`](include/comm_dylib.h)、[`comm_process.h`](include/comm_process.h)、[`comm_signal.h`](include/comm_signal.h) | `comm` |
-| 异步日志 | [`comm_log.h`](include/comm_log.h)、[日志文档](log/comm_log.md) | 在 Linux 上用 `make -C log` 单独构建 `libcomm_log.a` |
+| 异步日志 | [`comm_log.h`](include/comm_log.h)、[日志文档](log/comm_log.md) | 在 Linux 上用 `make -C log` 单独构建 `libcomm_log.a`（支持 `LOG_BACKTRACE` 与 Linux 崩溃信号回溯；非 Linux Unix 为空桩） |
 
 应用从 `include/` 取头文件。静态库的实现放在 `src/common/`、`src/posix/` 和各系统后端目录；`cmake/modules/` 选择当前平台要编译的文件。内置的 INI 解析器不编入 `comm`。
 

@@ -9,7 +9,9 @@
 - 异步写入：阻塞队列保障不丢日志
 - 单目录按天文件：`YYYY-MM-DD.log`
 - 空间管理：容量优先清理，按天数补充清理
-- FATAL 保护：同步落盘并触发 `abort`
+- FATAL 保护：同步落盘并附加当前线程调用栈后触发 `abort`
+- 主动栈回溯：`LOG_BACKTRACE(tag)` / `comm_log_dump_backtrace` 采集并输出当前线程调用栈（WARN 级别，未初始化时输出到 `stderr`）
+- 异常崩溃捕获（Linux）：初始化时自动安装 `SIGSEGV/SIGABRT/SIGBUS/SIGFPE/SIGILL` 异步信号安全处理器（`sigaltstack` + `crash.log` 落盘与 `2MB` 轮转 + `addr2line` 离线解析提示），可通过 `comm_log_set_crash_handler_enabled(0)` 关闭；非 Linux Unix 平台编译为安全空桩
 - C 接口与宏兼容：`comm_log_api.h` + `comm_log.h`
 
 ## 架构介绍
@@ -127,4 +129,11 @@ LOG_ERROR("connect failed");
 不适合用于普通错误处理；普通错误应使用 LOG_ERROR/LOG_WARN。
 ```
 LOG_FATAL("fatal error: %d", err);
+```
+
+4. 主动栈回溯与崩溃捕获控制
+```
+LOG_BACKTRACE("watchdog-timeout");
+// 如业务方或测试框架自行接管崩溃信号，可关闭内置信号捕获：
+comm_log_set_crash_handler_enabled(0);
 ```

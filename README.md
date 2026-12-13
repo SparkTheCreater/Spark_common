@@ -89,7 +89,7 @@ If you only use the header-only APIs, include their headers without linking `com
 | Poll, DNS, and network interface enumeration | [`comm_poll.h`](include/comm_poll.h), [`comm_netdb.h`](include/comm_netdb.h) | `comm`; byte-order helpers are header-only |
 | Paths, files, environment, and system information | [`comm_fs.h`](include/comm_fs.h), [`comm_env.h`](include/comm_env.h) | `comm` |
 | Dynamic libraries, child processes, and shutdown signals | [`comm_dylib.h`](include/comm_dylib.h), [`comm_process.h`](include/comm_process.h), [`comm_signal.h`](include/comm_signal.h) | `comm` |
-| Asynchronous logging | [`comm_log.h`](include/comm_log.h), [log documentation](log/comm_log.md) | Build `libcomm_log.a` separately with `make -C log` on Linux |
+| Asynchronous logging | [`comm_log.h`](include/comm_log.h), [log documentation](log/comm_log.md) | Build `libcomm_log.a` separately with `make -C log` on Linux (includes `LOG_BACKTRACE` and Linux crash-signal backtrace capture; stubbed on non-Linux Unix) |
 
 Applications include headers from `include/`. The static library gets its implementation from `src/common/`, `src/posix/`, and the OS backend directories. The fragments in `cmake/modules/` select the files for the target platform. The bundled INI parser is not part of `comm`.
 
