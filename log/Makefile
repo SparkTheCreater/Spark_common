@@ -1,18 +1,25 @@
-# 编译器设置
-CC = gcc
-CXX = g++
+# Compiler and toolchain settings
+CC ?= gcc
+CXX ?= g++
+AR ?= ar
 
-# 平台配置
+# Cross-compilation platform presets (override toolchain prefix as needed)
 ifeq ($(PLATFORM),rk3568)
-    CC = /home/sun/Project/RK356X_2201/buildroot/output/rockchip_rk356x_nvr/host/bin/aarch64-buildroot-linux-gnu-gcc
-    CXX = /home/sun/Project/RK356X_2201/buildroot/output/rockchip_rk356x_nvr/host/bin/aarch64-buildroot-linux-gnu-g++
+    RK3568_TOOLCHAIN ?= $(HOME)/4-tools/tool-chain/rk3568-gcc-9.3.0-buildroot-aarch64-toolchain
+    TOOLCHAIN_PREFIX ?= $(RK3568_TOOLCHAIN)/bin/aarch64-buildroot-linux-gnu-
+    CC = $(TOOLCHAIN_PREFIX)gcc
+    CXX = $(TOOLCHAIN_PREFIX)g++
+    AR = $(TOOLCHAIN_PREFIX)ar
 else ifeq ($(PLATFORM),hisi3536)
-    CC = /home/sun/2-compile/hisi-linux/x86-arm/arm-hisiv400-linux/bin/arm-hisiv400-linux-gnueabi-gcc
-    CXX = /home/sun/2-compile/hisi-linux/x86-arm/arm-hisiv400-linux/bin/arm-hisiv400-linux-gnueabi-g++
-	LDFLAGS += -lpthread -lrt
+    HISI3536_TOOLCHAIN ?= /opt/hisi-linux/x86-arm/arm-hisiv400-linux
+    TOOLCHAIN_PREFIX ?= $(HISI3536_TOOLCHAIN)/bin/arm-hisiv400-linux-gnueabi-
+    CC = $(TOOLCHAIN_PREFIX)gcc
+    CXX = $(TOOLCHAIN_PREFIX)g++
+    AR = $(TOOLCHAIN_PREFIX)ar
+    LDFLAGS += -lpthread -lrt
 endif
 
-CXXFLAGS = -std=c++11 -Wall -fPIC -g -pthread
+CXXFLAGS = -std=c++11 -Wall -Wextra -fPIC -g -pthread -funwind-tables -fasynchronous-unwind-tables
 CXXFLAGS += -I./include -I../include
 
 LIB_NAME = libcomm_log.a
@@ -28,7 +35,7 @@ create_dirs:
 	@mkdir -p $(OBJ_DIR)
 
 $(LIB_NAME): $(OBJS)
-	ar rcs $@ $^
+	$(AR) rcs $@ $^
 
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
@@ -36,4 +43,4 @@ $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp
 clean:
 	rm -rf $(OBJ_DIR) $(LIB_NAME)
 
-.PHONY: all clean
+.PHONY: all clean create_dirs
