@@ -1,4 +1,4 @@
-#if !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
 
@@ -20,6 +20,19 @@
 #ifndef NT_GNU_BUILD_ID
 #define NT_GNU_BUILD_ID 3
 #endif
+#elif defined(__APPLE__)
+#include <cxxabi.h>
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#include <dbghelp.h>
+#include <mutex>
 #endif
 
 namespace comm_log
@@ -55,8 +68,28 @@ const char* ExtractBaseName(const char* path)
         return "";
     }
     const char* slash = strrchr(path, '/');
-    return (slash && slash[1] != '\0') ? (slash + 1) : path;
+    const char* bslash = strrchr(path, '\\');
+    const char* last = slash;
+    if (bslash && (!last || bslash > last))
+    {
+        last = bslash;
+    }
+    return (last && last[1] != '\0') ? (last + 1) : path;
 }
+
+#if defined(__linux__) || defined(__APPLE__)
+void BytesToHex(const uint8* data, size_t len, char* out, size_t out_cap)
+{
+    static const char kHex[] = "0123456789abcdef";
+    size_t pos = 0;
+    for (size_t i = 0; i < len && pos + 2 < out_cap; ++i)
+    {
+        out[pos++] = kHex[(data[i] >> 4) & 0x0f];
+        out[pos++] = kHex[data[i] & 0x0f];
+    }
+    out[pos] = '\0';
+}
+#endif
 
 #if defined(__linux__)
 bool ReadExactAt(int fd, off_t offset, void* buf, size_t size)
@@ -78,18 +111,6 @@ bool ReadExactAt(int fd, off_t offset, void* buf, size_t size)
         remaining -= static_cast<size_t>(n);
     }
     return true;
-}
-
-void BytesToHex(const uint8* data, size_t len, char* out, size_t out_cap)
-{
-    static const char kHex[] = "0123456789abcdef";
-    size_t pos = 0;
-    for (size_t i = 0; i < len && pos + 2 < out_cap; ++i)
-    {
-        out[pos++] = kHex[(data[i] >> 4) & 0x0f];
-        out[pos++] = kHex[data[i] & 0x0f];
-    }
-    out[pos] = '\0';
 }
 
 int ParseHexAddr(const char* s, const char** end, uintptr_t* out)
@@ -213,6 +234,93 @@ void SymbolResolver::Refresh()
     {
         FallbackLoadFromProcMaps();
     }
+#elif defined(__APPLE__)
+    uint32_t img_count = ::_dyld_image_count();
+    for (uint32_t i = 0; i < img_count; ++i)
+    {
+        const struct mach_header* mh = ::_dyld_get_image_header(i);
+        if (!mh)
+        {
+            continue;
+        }
+        uintptr_t slide = static_cast<uintptr_t>(::_dyld_get_image_vmaddr_slide(i));
+        bool is_main = (i == 0);
+        const char* img_name = is_main ? m_exe_name : ExtractBaseName(::_dyld_get_image_name(i));
+        if (!img_name || img_name[0] == '\0')
+        {
+            img_name = is_main ? "main" : "unknown";
+        }
+
+        const uint8* ptr = NULL;
+        uint32_t ncmds = 0;
+        if (mh->magic == MH_MAGIC_64)
+        {
+            const struct mach_header_64* mh64 = reinterpret_cast<const struct mach_header_64*>(mh);
+            ptr = reinterpret_cast<const uint8*>(mh64 + 1);
+            ncmds = mh64->ncmds;
+        }
+        else if (mh->magic == MH_MAGIC)
+        {
+            ptr = reinterpret_cast<const uint8*>(mh + 1);
+            ncmds = mh->ncmds;
+        }
+        else
+        {
+            continue;
+        }
+
+        for (uint32_t c = 0; c < ncmds; ++c)
+        {
+            const struct load_command* lc = reinterpret_cast<const struct load_command*>(ptr);
+            if (lc->cmdsize < sizeof(struct load_command))
+            {
+                break;
+            }
+            if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64))
+            {
+                const struct segment_command_64* seg =
+                    reinterpret_cast<const struct segment_command_64*>(ptr);
+                if ((seg->initprot & VM_PROT_EXECUTE) != 0 && seg->vmsize > 0)
+                {
+                    uintptr_t start = static_cast<uintptr_t>(seg->vmaddr) + slide;
+                    uintptr_t end = start + static_cast<uintptr_t>(seg->vmsize);
+                    AddModuleSegment(start, end, slide, img_name, is_main);
+                }
+            }
+            else if (lc->cmd == LC_SEGMENT && lc->cmdsize >= sizeof(struct segment_command))
+            {
+                const struct segment_command* seg =
+                    reinterpret_cast<const struct segment_command*>(ptr);
+                if ((seg->initprot & VM_PROT_EXECUTE) != 0 && seg->vmsize > 0)
+                {
+                    uintptr_t start = static_cast<uintptr_t>(seg->vmaddr) + slide;
+                    uintptr_t end = start + static_cast<uintptr_t>(seg->vmsize);
+                    AddModuleSegment(start, end, slide, img_name, is_main);
+                }
+            }
+            ptr += lc->cmdsize;
+        }
+    }
+#elif defined(_WIN32)
+    HMODULE main_mod = ::GetModuleHandleA(NULL);
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, ::GetCurrentProcessId());
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        MODULEENTRY32 me;
+        me.dwSize = sizeof(me);
+        if (::Module32First(snap, &me))
+        {
+            do
+            {
+                uintptr_t start = reinterpret_cast<uintptr_t>(me.modBaseAddr);
+                uintptr_t end = start + static_cast<uintptr_t>(me.modBaseSize);
+                bool is_main = (main_mod != NULL && me.hModule == main_mod);
+                AddModuleSegment(start, end, start, me.szModule, is_main);
+            }
+            while (::Module32Next(snap, &me));
+        }
+        ::CloseHandle(snap);
+    }
 #endif
 }
 
@@ -223,6 +331,28 @@ void SymbolResolver::LoadExePath()
     if (n > 0)
     {
         m_exe_path[n] = '\0';
+        CopyBounded(m_exe_name, sizeof(m_exe_name), ExtractBaseName(m_exe_path));
+    }
+    else
+    {
+        CopyBounded(m_exe_name, sizeof(m_exe_name), "unknown_exe");
+    }
+#elif defined(__APPLE__)
+    uint32_t size = static_cast<uint32_t>(sizeof(m_exe_path));
+    if (::_NSGetExecutablePath(m_exe_path, &size) == 0)
+    {
+        m_exe_path[sizeof(m_exe_path) - 1] = '\0';
+        CopyBounded(m_exe_name, sizeof(m_exe_name), ExtractBaseName(m_exe_path));
+    }
+    else
+    {
+        CopyBounded(m_exe_name, sizeof(m_exe_name), "unknown_exe");
+    }
+#elif defined(_WIN32)
+    DWORD len = ::GetModuleFileNameA(NULL, m_exe_path, static_cast<DWORD>(sizeof(m_exe_path) - 1));
+    if (len > 0 && len < sizeof(m_exe_path))
+    {
+        m_exe_path[len] = '\0';
         CopyBounded(m_exe_name, sizeof(m_exe_name), ExtractBaseName(m_exe_path));
     }
     else
@@ -303,6 +433,44 @@ void SymbolResolver::LoadMainBuildId()
         }
     }
     ::close(fd);
+#elif defined(__APPLE__)
+    const struct mach_header* mh = ::_dyld_get_image_header(0);
+    if (!mh)
+    {
+        return;
+    }
+    const uint8* ptr = NULL;
+    uint32_t ncmds = 0;
+    if (mh->magic == MH_MAGIC_64)
+    {
+        const struct mach_header_64* mh64 = reinterpret_cast<const struct mach_header_64*>(mh);
+        ptr = reinterpret_cast<const uint8*>(mh64 + 1);
+        ncmds = mh64->ncmds;
+    }
+    else if (mh->magic == MH_MAGIC)
+    {
+        ptr = reinterpret_cast<const uint8*>(mh + 1);
+        ncmds = mh->ncmds;
+    }
+    else
+    {
+        return;
+    }
+    for (uint32_t c = 0; c < ncmds; ++c)
+    {
+        const struct load_command* lc = reinterpret_cast<const struct load_command*>(ptr);
+        if (lc->cmdsize < sizeof(struct load_command))
+        {
+            break;
+        }
+        if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(struct uuid_command))
+        {
+            const struct uuid_command* ucmd = reinterpret_cast<const struct uuid_command*>(ptr);
+            BytesToHex(ucmd->uuid, 16, m_build_id, sizeof(m_build_id));
+            return;
+        }
+        ptr += lc->cmdsize;
+    }
 #endif
 }
 
@@ -501,6 +669,72 @@ void SymbolResolver::FormatReadableSymbol(uintptr_t addr,
     if (syms)
     {
         free(syms);
+    }
+#elif defined(__APPLE__)
+    Dl_info dli;
+    if (::dladdr(reinterpret_cast<const void*>(addr), &dli) != 0 && dli.dli_sname != NULL)
+    {
+        int status = -1;
+        char* demangled = abi::__cxa_demangle(dli.dli_sname, NULL, NULL, &status);
+        const char* display_name = (status == 0 && demangled) ? demangled : dli.dli_sname;
+        uintptr_t sym_addr = reinterpret_cast<uintptr_t>(dli.dli_saddr);
+        if (addr >= sym_addr)
+        {
+            snprintf(func_part, sizeof(func_part), "%s+0x%llx",
+                     display_name,
+                     static_cast<unsigned long long>(addr - sym_addr));
+        }
+        else
+        {
+            CopyBounded(func_part, sizeof(func_part), display_name);
+        }
+        if (demangled)
+        {
+            free(demangled);
+        }
+    }
+#elif defined(_WIN32)
+    static std::mutex sym_mutex;
+    static bool sym_ready = false;
+    {
+        std::lock_guard<std::mutex> guard(sym_mutex);
+        HANDLE proc = ::GetCurrentProcess();
+        if (!sym_ready)
+        {
+            ::SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+            sym_ready = (::SymInitialize(proc, NULL, TRUE) != FALSE);
+        }
+        if (sym_ready)
+        {
+            uint64 buf[(sizeof(SYMBOL_INFO) + MAX_SYM_NAME + sizeof(uint64) - 1) / sizeof(uint64)];
+            SYMBOL_INFO* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
+            memset(sym, 0, sizeof(SYMBOL_INFO));
+            sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+            sym->MaxNameLen = MAX_SYM_NAME;
+            DWORD64 disp = 0;
+            if (::SymFromAddr(proc, static_cast<DWORD64>(addr), &disp, sym))
+            {
+                IMAGEHLP_LINE64 line_info;
+                memset(&line_info, 0, sizeof(line_info));
+                line_info.SizeOfStruct = sizeof(line_info);
+                DWORD line_disp = 0;
+                if (::SymGetLineFromAddr64(proc, static_cast<DWORD64>(addr), &line_disp, &line_info) &&
+                    line_info.FileName != NULL)
+                {
+                    snprintf(func_part, sizeof(func_part), "%s+0x%llx (%s:%lu)",
+                             sym->Name,
+                             static_cast<unsigned long long>(disp),
+                             ExtractBaseName(line_info.FileName),
+                             static_cast<unsigned long>(line_info.LineNumber));
+                }
+                else
+                {
+                    snprintf(func_part, sizeof(func_part), "%s+0x%llx",
+                             sym->Name,
+                             static_cast<unsigned long long>(disp));
+                }
+            }
+        }
     }
 #endif
 
