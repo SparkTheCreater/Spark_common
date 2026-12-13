@@ -24,5 +24,6 @@
 #define LOG_WARN(fmt, ...)  comm_log_write(LOG_LEVEL_WARN,  __FILENAME__, __func__, __LINE__, fmt, ##__VA_ARGS__)
 #define LOG_ERROR(fmt, ...) comm_log_write(LOG_LEVEL_ERROR, __FILENAME__, __func__, __LINE__, fmt, ##__VA_ARGS__)
 #define LOG_FATAL(fmt, ...) comm_log_fatal(__FILENAME__, __func__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_BACKTRACE(tag)  comm_log_dump_backtrace(__FILENAME__, __func__, __LINE__, tag)
 
 #endif

@@ -173,6 +173,25 @@ void comm_log_fatal_v(const char* file,
                       const char* format,
                       va_list args);
 
+/**
+函数名称 : comm_log_dump_backtrace
+函数功能 : 主动采集当前线程调用栈并按 WARN 等级输出到日志（未初始化时输出到 stderr）
+输入参数说明 : file 文件; func 函数; line 行号; tag 场景标签，可为 NULL
+函数返回值的说明 : 无
+*/
+void comm_log_dump_backtrace(const char* file,
+                             const char* func,
+                             int line,
+                             const char* tag);
+
+/**
+函数名称 : comm_log_set_crash_handler_enabled
+函数功能 : 控制是否启用崩溃信号捕获（默认开启；可在初始化前后调用）
+输入参数说明 : enabled 非 0 启用，0 禁用并卸载已安装的崩溃处理器
+函数返回值的说明 : 无
+*/
+void comm_log_set_crash_handler_enabled(int32 enabled);
+
 #ifdef __cplusplus
 }
 #endif

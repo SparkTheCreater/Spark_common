@@ -1,5 +1,6 @@
 #include "comm_log_api.h"
 #include "internal/logger_facade.h"
+#include "internal/stack_unwinder.h"
 
 #include <stdarg.h>
 
@@ -82,6 +83,7 @@ void comm_log_write_v(LogLevel level,
     LoggerFacade::Instance().Write(level, file, func, line, format, args);
 }
 
+COMM_LOG_NOINLINE
 void comm_log_fatal(const char* file,
                     const char* func,
                     int line,
@@ -90,10 +92,12 @@ void comm_log_fatal(const char* file,
 {
     va_list args;
     va_start(args, format);
-    comm_log_fatal_v(file, func, line, format, args);
+    LoggerFacade::Instance().FatalAndAbort(file, func, line, format, args);
     va_end(args);
+    COMM_LOG_PREVENT_TAIL_CALL();
 }
 
+COMM_LOG_NOINLINE
 void comm_log_fatal_v(const char* file,
                       const char* func,
                       int line,
@@ -101,4 +105,20 @@ void comm_log_fatal_v(const char* file,
                       va_list args)
 {
     LoggerFacade::Instance().FatalAndAbort(file, func, line, format, args);
+    COMM_LOG_PREVENT_TAIL_CALL();
+}
+
+COMM_LOG_NOINLINE
+void comm_log_dump_backtrace(const char* file,
+                             const char* func,
+                             int line,
+                             const char* tag)
+{
+    LoggerFacade::Instance().DumpBacktrace(file, func, line, tag);
+    COMM_LOG_PREVENT_TAIL_CALL();
+}
+
+void comm_log_set_crash_handler_enabled(int32 enabled)
+{
+    LoggerFacade::Instance().SetCrashHandlerEnabled(enabled != 0);
 }
