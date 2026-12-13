@@ -2,8 +2,14 @@
 
 #include <errno.h>
 #include <stdio.h>
+
+#if defined(_WIN32)
+#include <io.h>
+#include <sys/stat.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace comm_log
 {
@@ -50,8 +56,13 @@ bool FileSink::OpenPath(const std::string& path, const std::string& date_key)
         fclose(fp);
         return false;
     }
+#if defined(_WIN32)
+    struct _stat64 st;
+    if (_fstat64(_fileno(fp), &st) != 0)
+#else
     struct stat st;
     if (fstat(fileno(fp), &st) != 0)
+#endif
     {
         fclose(fp);
         return false;
@@ -109,12 +120,21 @@ bool FileSink::FlushSync()
     {
         return false;
     }
+#if defined(_WIN32)
+    int fd = _fileno(m_fp);
+    if (fd < 0)
+    {
+        return false;
+    }
+    return RequireErrno(_commit(fd) == 0);
+#else
     int fd = fileno(m_fp);
     if (fd < 0)
     {
         return false;
     }
     return RequireErrno(fsync(fd) == 0);
+#endif
 }
 
 bool FileSink::IsOpen() const
