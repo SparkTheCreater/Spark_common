@@ -11,7 +11,7 @@
 - 空间管理：容量优先清理，按天数补充清理
 - FATAL 保护：同步落盘并附加当前线程调用栈后触发 `abort`
 - 主动栈回溯：`LOG_BACKTRACE(tag)` / `comm_log_dump_backtrace` 采集并输出当前线程调用栈（WARN 级别，未初始化时输出到 `stderr`）
-- 异常崩溃捕获（Linux）：初始化时自动安装 `SIGSEGV/SIGABRT/SIGBUS/SIGFPE/SIGILL` 异步信号安全处理器（`sigaltstack` + `crash.log` 落盘与 `2MB` 轮转 + `addr2line` 离线解析提示），可通过 `comm_log_set_crash_handler_enabled(0)` 关闭；非 Linux Unix 平台编译为安全空桩
+- 异常崩溃捕获（Linux / macOS / Windows）：初始化时自动安装信号或未处理异常处理器（`crash.log` 落盘与 `2MB` 轮转，Linux/macOS 支持 `sigaltstack` 与 `addr2line`/`atos` 提示，Windows 使用 `SetUnhandledExceptionFilter` + `DbgHelp`），可通过 `comm_log_set_crash_handler_enabled(0)` 关闭
 - C 接口与宏兼容：`comm_log_api.h` + `comm_log.h`
 
 ## 架构介绍
