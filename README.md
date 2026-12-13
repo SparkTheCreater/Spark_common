@@ -6,6 +6,14 @@ Spark_common is a C++11 library for Linux, Windows, and macOS. Application code 
 
 The existing thread, lock, time, and socket APIs remain header-only. An application that already uses them does not need to link `libcomm`. File system, environment, DNS, poll, dynamic library, process, and signal APIs are built into the `comm` static library. Logging still builds separately.
 
+## Features
+
+- One interface for Linux, Windows, and macOS; the build selects the platform backend.
+- The existing thread, lock, time, and socket APIs stay header-only, so an application that already uses them does not link `libcomm`.
+- File system, environment, DNS, poll, dynamic library, process, and signal APIs are built into the `comm` static library.
+- Asynchronous logging is built separately as `libcomm_log.a`.
+- CMake and Make builds, a CTest suite, and optional ASan/UBSan or TSan configurations.
+
 ## Quick start
 
 The project requires CMake 3.16 or later and a toolchain with C++11 support. The commands below use CMake 3.20 or later for `ctest --test-dir`. On Linux and macOS:
@@ -89,8 +97,8 @@ Applications include headers from `include/`. The static library gets its implem
 
 `test_legacy_header_only` verifies that the legacy APIs work without linking `comm`. On Unix, `test_comm_log_compat` builds the separate logging library and exercises file output. The other tests cover thread synchronization, loopback networking, UTF-8 paths, dynamic library loading, and child process output capture.
 
-Linux x86_64 has been tested natively, and rk3568 (ARM64) has been cross-compiled. The cross-build does not run tests on the board. With a toolchain that supports sanitizers, configure separate build directories with `COMM_ENABLE_ASAN_UBSAN` or `COMM_ENABLE_TSAN`; the two options cannot be enabled together.
+Linux x86_64, Windows 11 x64 (MSVC 19.29), and macOS 12 x86_64 (AppleClang 12) have been tested natively. rk3568 (ARM64) has been cross-compiled. The cross-build does not run tests on the board. With a toolchain that supports sanitizers, configure separate build directories with `COMM_ENABLE_ASAN_UBSAN` or `COMM_ENABLE_TSAN`; the two options cannot be enabled together.
 
 ## License
 
-There is no project-wide license at present. The bundled `inih` parser is distributed under BSD-3-Clause; see [third-party notices](THIRD_PARTY_NOTICES.md).
+Released under the [MIT](LICENSE) license. The bundled `inih` parser is distributed under BSD-3-Clause; see [third-party notices](THIRD_PARTY_NOTICES.md).

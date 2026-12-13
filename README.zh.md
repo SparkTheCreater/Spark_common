@@ -6,6 +6,14 @@ Spark_common 是一套面向 Linux、Windows 和 macOS 的 C++11 基础组件。
 
 旧的线程、锁、时间和 Socket 接口仍是 header-only。已有程序不需要为了这些接口链接 `libcomm`。文件系统、环境变量、DNS、Poll、动态库、子进程和信号接口编进 `comm` 静态库。日志仍单独构建。
 
+## 功能
+
+- 一套接口覆盖 Linux、Windows 和 macOS，构建时选择平台后端。
+- 旧的线程、锁、时间和 Socket 接口保持 header-only，已有程序不需要链接 `libcomm`。
+- 文件系统、环境变量、DNS、Poll、动态库、子进程和信号接口编进 `comm` 静态库。
+- 异步日志单独构建为 `libcomm_log.a`。
+- 支持 CMake 和 Make 构建、CTest 测试套件，可选 ASan/UBSan 或 TSan。
+
 ## 快速开始
 
 项目需要 CMake 3.16 或更新版本，以及支持 C++11 的工具链。下面的命令使用 CMake 3.20 新增的 `ctest --test-dir`。Linux 和 macOS 可以用：
@@ -89,8 +97,8 @@ int main()
 
 `test_legacy_header_only` 验证旧接口不链接 `comm` 也能工作。在 Unix 平台上，`test_comm_log_compat` 单独编译日志库并验证写入和落盘。其他测试覆盖线程同步、回环网络、UTF-8 路径、动态库加载和子进程输出捕获。
 
-Linux x86_64 已通过原生测试，rk3568（ARM64）已完成交叉编译。交叉编译不等于在板上运行测试。支持 sanitizer 的工具链可在独立构建目录分别启用 `COMM_ENABLE_ASAN_UBSAN` 或 `COMM_ENABLE_TSAN`，两者不能同时开启。
+Linux x86_64、Windows 11 x64（MSVC 19.29）和 macOS 12 x86_64（AppleClang 12）已通过原生测试，rk3568（ARM64）已完成交叉编译。交叉编译不等于在板上运行测试。支持 sanitizer 的工具链可在独立构建目录分别启用 `COMM_ENABLE_ASAN_UBSAN` 或 `COMM_ENABLE_TSAN`，两者不能同时开启。
 
 ## 许可证
 
-本仓库目前没有统一的项目许可证。随附的 `inih` 按 BSD-3-Clause 分发，见[第三方声明](THIRD_PARTY_NOTICES.md)。
+本项目使用 [MIT](LICENSE) 许可证。随附的 `inih` 按 BSD-3-Clause 分发，见[第三方声明](THIRD_PARTY_NOTICES.md)。
