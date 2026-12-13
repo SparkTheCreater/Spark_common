@@ -1,4 +1,4 @@
-#if !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
 
@@ -10,12 +10,15 @@
 #include <string.h>
 #include <time.h>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
-#if defined(__GLIBC__)
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+#if defined(__GLIBC__) || defined(__APPLE__)
 #include <execinfo.h>
 #endif
 #endif
@@ -46,7 +49,7 @@ void CopyBoundedStr(char* dst, size_t cap, const char* src)
     dst[i] = '\0';
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 struct SignalSpec
 {
     int sig;
@@ -61,16 +64,20 @@ const SignalSpec kHandledSignals[] = {
     {SIGILL,  "SIGILL"}
 };
 
-// 使用编译期固定大小静态备用栈，兼容 glibc >= 2.34 中 SIGSTKSZ 不再是编译期常量的变化
-#if defined(__GNUC__)
+// 128 KB 静态备用栈同时满足 Linux（glibc >= 2.34）与 macOS（SIGSTKSZ = 128 KB）需求
+#if defined(__GNUC__) || defined(__clang__)
 __attribute__((aligned(16)))
 #endif
-char g_alt_stack[64 * 1024];
+char g_alt_stack[128 * 1024];
 
 long SafeGetTid()
 {
-#if defined(SYS_gettid)
+#if defined(__linux__) && defined(SYS_gettid)
     return ::syscall(SYS_gettid);
+#elif defined(__APPLE__)
+    uint64_t tid = 0;
+    ::pthread_threadid_np(NULL, &tid);
+    return static_cast<long>(tid);
 #else
     return static_cast<long>(::getpid());
 #endif
@@ -146,18 +153,73 @@ void WriteAllFd(int fd, const char* data, size_t len)
         len -= static_cast<size_t>(n);
     }
 }
+#elif defined(_WIN32)
+long SafeGetTid()
+{
+    return static_cast<long>(::GetCurrentThreadId());
+}
 
+const char* WinExceptionName(DWORD code)
+{
+    switch (code)
+    {
+        case EXCEPTION_ACCESS_VIOLATION:         return "EXCEPTION_ACCESS_VIOLATION";
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:    return "EXCEPTION_ARRAY_BOUNDS_EXCEEDED";
+        case EXCEPTION_BREAKPOINT:               return "EXCEPTION_BREAKPOINT";
+        case EXCEPTION_DATATYPE_MISALIGNMENT:    return "EXCEPTION_DATATYPE_MISALIGNMENT";
+        case EXCEPTION_FLT_DIVIDE_BY_ZERO:       return "EXCEPTION_FLT_DIVIDE_BY_ZERO";
+        case EXCEPTION_FLT_INVALID_OPERATION:    return "EXCEPTION_FLT_INVALID_OPERATION";
+        case EXCEPTION_FLT_OVERFLOW:             return "EXCEPTION_FLT_OVERFLOW";
+        case EXCEPTION_ILLEGAL_INSTRUCTION:      return "EXCEPTION_ILLEGAL_INSTRUCTION";
+        case EXCEPTION_IN_PAGE_ERROR:            return "EXCEPTION_IN_PAGE_ERROR";
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:       return "EXCEPTION_INT_DIVIDE_BY_ZERO";
+        case EXCEPTION_INT_OVERFLOW:             return "EXCEPTION_INT_OVERFLOW";
+        case EXCEPTION_PRIV_INSTRUCTION:         return "EXCEPTION_PRIV_INSTRUCTION";
+        case EXCEPTION_STACK_OVERFLOW:           return "EXCEPTION_STACK_OVERFLOW";
+        default:                                 return "UNKNOWN_EXCEPTION";
+    }
+}
+
+void WriteAllWinHandle(HANDLE h, const char* data, size_t len)
+{
+    if (h == INVALID_HANDLE_VALUE || h == NULL)
+    {
+        return;
+    }
+    while (len > 0)
+    {
+        DWORD chunk = len > 65535U ? 65535U : static_cast<DWORD>(len);
+        DWORD written = 0;
+        if (!::WriteFile(h, data, chunk, &written, NULL) || written == 0)
+        {
+            return;
+        }
+        data += written;
+        len -= static_cast<size_t>(written);
+    }
+}
+#endif
+
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 /**
- * 异步信号安全格式化写器：纯栈缓冲 + 整数/十六进制转换 + write(2) 系统调用。
+ * 无堆分配、纯栈缓冲格式化写器（POSIX 下异步信号安全，Windows 下直接写 HANDLE）。
  */
 class SafeWriter
 {
 public:
+#if defined(_WIN32)
+    explicit SafeWriter(HANDLE file_handle)
+        : m_file_handle(file_handle)
+        , m_used(0)
+    {
+    }
+#else
     explicit SafeWriter(int file_fd)
         : m_file_fd(file_fd)
         , m_used(0)
     {
     }
+#endif
 
     ~SafeWriter()
     {
@@ -170,11 +232,20 @@ public:
         {
             return;
         }
+#if defined(_WIN32)
+        HANDLE stderr_h = ::GetStdHandle(STD_ERROR_HANDLE);
+        WriteAllWinHandle(stderr_h, m_buf, m_used);
+        if (m_file_handle != INVALID_HANDLE_VALUE && m_file_handle != stderr_h)
+        {
+            WriteAllWinHandle(m_file_handle, m_buf, m_used);
+        }
+#else
         WriteAllFd(STDERR_FILENO, m_buf, m_used);
         if (m_file_fd >= 0 && m_file_fd != STDERR_FILENO)
         {
             WriteAllFd(m_file_fd, m_buf, m_used);
         }
+#endif
         m_used = 0;
     }
 
@@ -283,13 +354,34 @@ public:
 
     void PutTimestamp(int64 gmtoff_sec)
     {
+        int64 epoch_sec = 0;
+        uint64 ms = 0;
+#if defined(_WIN32)
+        FILETIME ft;
+        ::GetSystemTimeAsFileTime(&ft);
+        ULARGE_INTEGER uli;
+        uli.LowPart = ft.dwLowDateTime;
+        uli.HighPart = ft.dwHighDateTime;
+        static const uint64 kEpochDiff100Ns = 116444736000000000ULL;
+        if (uli.QuadPart < kEpochDiff100Ns)
+        {
+            PutStr("0000-00-00 00:00:00.000");
+            return;
+        }
+        uint64 total_ms = (uli.QuadPart - kEpochDiff100Ns) / 10000ULL;
+        epoch_sec = static_cast<int64>(total_ms / 1000ULL);
+        ms = total_ms % 1000ULL;
+#else
         struct timespec ts;
         if (::clock_gettime(CLOCK_REALTIME, &ts) != 0)
         {
             PutStr("0000-00-00 00:00:00.000");
             return;
         }
-        int64 local_sec = static_cast<int64>(ts.tv_sec) + gmtoff_sec;
+        epoch_sec = static_cast<int64>(ts.tv_sec);
+        ms = static_cast<uint64>(ts.tv_nsec / 1000000L);
+#endif
+        int64 local_sec = epoch_sec + gmtoff_sec;
         int64 days = local_sec / 86400;
         int64 rem = local_sec % 86400;
         if (rem < 0)
@@ -313,7 +405,6 @@ public:
         uint64 hour = static_cast<uint64>(rem) / 3600U;
         uint64 minute = (static_cast<uint64>(rem) % 3600U) / 60U;
         uint64 second = static_cast<uint64>(rem) % 60U;
-        uint64 ms = static_cast<uint64>(ts.tv_nsec / 1000000L);
 
         PutDecPad(year > 0 ? static_cast<uint64>(year) : 0ULL, 4);
         PutChar('-');
@@ -331,7 +422,11 @@ public:
     }
 
 private:
+#if defined(_WIN32)
+    HANDLE m_file_handle;
+#else
     int m_file_fd;
+#endif
     size_t m_used;
     char m_buf[1024];
 };
@@ -353,13 +448,15 @@ CrashHandler::CrashHandler()
     , m_fatal_tid(0)
     , m_gmtoff_sec(0)
     , m_resolver_ready(false)
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     , m_has_alt_stack(false)
+#elif defined(_WIN32)
+    , m_old_filter(NULL)
 #endif
 {
     m_crash_path[0] = '\0';
     m_crash_backup_path[0] = '\0';
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     memset(&m_old_alt_stack, 0, sizeof(m_old_alt_stack));
     memset(m_old_actions, 0, sizeof(m_old_actions));
     memset(m_old_action_valid, 0, sizeof(m_old_action_valid));
@@ -401,7 +498,7 @@ void CrashHandler::PrepareCrashPathsLocked(const std::string& log_dir)
 
 void CrashHandler::UninstallLocked()
 {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     if (m_installed.load())
     {
         for (size_t i = 0; i < kHandledSignalCount; ++i)
@@ -434,6 +531,13 @@ void CrashHandler::UninstallLocked()
         }
         m_installed.store(false);
     }
+#elif defined(_WIN32)
+    if (m_installed.load())
+    {
+        ::SetUnhandledExceptionFilter(m_old_filter);
+        m_old_filter = NULL;
+        m_installed.store(false);
+    }
 #endif
     m_log_dir.clear();
     m_crash_path[0] = '\0';
@@ -456,11 +560,11 @@ void CrashHandler::Install(const std::string& log_dir)
         {
             return;
         }
-        // 目录变化时先恢复信号处理器，再刷新路径与映射快照，避免与并发崩溃信号产生竞争
+        // 目录变化时先恢复处理器，再刷新路径与映射快照，避免与并发崩溃产生竞争
         UninstallLocked();
     }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     StackUnwinder::Warmup();
     m_resolver.Refresh();
     m_resolver_ready = true;
@@ -501,6 +605,33 @@ void CrashHandler::Install(const std::string& log_dir)
             (::sigaction(kHandledSignals[i].sig, &sa, &m_old_actions[i]) == 0);
     }
     m_installed.store(true);
+#elif defined(_WIN32)
+    StackUnwinder::Warmup();
+    m_resolver.Refresh();
+    m_resolver_ready = true;
+
+    TIME_ZONE_INFORMATION tzi;
+    memset(&tzi, 0, sizeof(tzi));
+    DWORD tz_res = ::GetTimeZoneInformation(&tzi);
+    LONG bias_min = tzi.Bias;
+    if (tz_res == TIME_ZONE_ID_DAYLIGHT)
+    {
+        bias_min += tzi.DaylightBias;
+    }
+    else if (tz_res == TIME_ZONE_ID_STANDARD)
+    {
+        bias_min += tzi.StandardBias;
+    }
+    m_gmtoff_sec = -static_cast<int64>(bias_min) * 60;
+
+    m_log_dir = log_dir;
+    PrepareCrashPathsLocked(log_dir);
+
+    m_crash_entered.store(0);
+    m_crash_tid.store(0);
+
+    m_old_filter = ::SetUnhandledExceptionFilter(&CrashHandler::UnhandledExceptionEntry);
+    m_installed.store(true);
 #else
     (void)log_dir;
 #endif
@@ -519,14 +650,14 @@ bool CrashHandler::IsInstalled() const
 
 void CrashHandler::MarkFatalAbortThread()
 {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     m_fatal_tid.store(SafeGetTid());
 #endif
 }
 
 void CrashHandler::ClearFatalAbortThread()
 {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     m_fatal_tid.store(0);
 #endif
 }
@@ -594,10 +725,15 @@ std::string CrashHandler::FormatCurrentBacktrace(const char* tag, size_t skip_fr
         out.append(line);
     }
 
+#if defined(__linux__) || defined(__APPLE__)
     std::string cmd;
     bool has_main_addr = false;
     cmd.reserve(256);
+#if defined(__APPLE__)
+    snprintf(line, sizeof(line), "  atos -o %s", exe_name);
+#else
     snprintf(line, sizeof(line), "  addr2line -f -C -p -e %s", exe_name);
+#endif
     cmd.append(line);
     for (size_t i = 0; i < count; ++i)
     {
@@ -617,10 +753,16 @@ std::string CrashHandler::FormatCurrentBacktrace(const char* tag, size_t skip_fr
     {
         out.erase(out.size() - 1);
     }
+#else
+    if (!out.empty() && out[out.size() - 1] == '\n')
+    {
+        out.erase(out.size() - 1);
+    }
+#endif
     return out;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 void CrashHandler::SignalEntry(int sig, siginfo_t* info, void* context)
 {
     Instance().HandleSignal(sig, info, context);
@@ -778,7 +920,7 @@ void CrashHandler::HandleSignal(int sig, siginfo_t* info, void* context)
             writer.PutChar('\n');
         }
 
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) || defined(__APPLE__)
         if (count > 0)
         {
             writer.PutStr("---------------------------------------------------------\n");
@@ -793,7 +935,11 @@ void CrashHandler::HandleSignal(int sig, siginfo_t* info, void* context)
 #endif
 
         writer.PutStr("---------------------------------------------------------\n");
+#if defined(__APPLE__)
+        writer.PutStr("Offline Resolve:\n  atos -o ");
+#else
         writer.PutStr("Offline Resolve:\n  addr2line -f -C -p -e ");
+#endif
         writer.PutStr(m_resolver.ExeName()[0] ? m_resolver.ExeName() : "app");
 
         uintptr_t main_offs[kMaxCrashFrames + 2];
@@ -891,6 +1037,156 @@ void CrashHandler::HandleSignal(int sig, siginfo_t* info, void* context)
     ::sigprocmask(SIG_UNBLOCK, &unblock_set, NULL);
     ::raise(sig);
     ::_exit(128 + sig);
+}
+#elif defined(_WIN32)
+LONG WINAPI CrashHandler::UnhandledExceptionEntry(EXCEPTION_POINTERS* ep)
+{
+    return Instance().HandleWindowsException(ep);
+}
+
+LONG CrashHandler::HandleWindowsException(EXCEPTION_POINTERS* ep)
+{
+    long tid = SafeGetTid();
+    if (m_crash_entered.exchange(1) != 0)
+    {
+        if (m_crash_tid.load() != tid)
+        {
+            for (int i = 0; i < 20; ++i)
+            {
+                ::Sleep(10);
+            }
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    m_crash_tid.store(tid);
+
+    ArchRegisters regs;
+    StackUnwinder::ExtractRegisters(ep ? ep->ContextRecord : NULL, regs);
+
+    void* frames[kMaxCrashFrames];
+    size_t count = StackUnwinder::Capture(frames, kMaxCrashFrames, 0);
+
+    HANDLE crash_handle = INVALID_HANDLE_VALUE;
+    if (m_crash_path[0] != '\0')
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (m_crash_backup_path[0] != '\0' &&
+            ::GetFileAttributesExA(m_crash_path, GetFileExInfoStandard, &fad) != 0)
+        {
+            ULARGE_INTEGER sz;
+            sz.LowPart = fad.nFileSizeLow;
+            sz.HighPart = fad.nFileSizeHigh;
+            if (sz.QuadPart >= static_cast<ULONGLONG>(kDefaultMaxCrashFileBytes))
+            {
+                ::MoveFileExA(m_crash_path, m_crash_backup_path, MOVEFILE_REPLACE_EXISTING);
+            }
+        }
+        crash_handle = ::CreateFileA(m_crash_path,
+                                     FILE_APPEND_DATA,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     NULL,
+                                     OPEN_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL,
+                                     NULL);
+    }
+
+    {
+        SafeWriter writer(crash_handle);
+        writer.PutStr("\n==================== CRASH BACKTRACE ====================\n");
+
+        writer.PutStr("Time     : ");
+        writer.PutTimestamp(m_gmtoff_sec);
+        writer.PutChar('\n');
+
+        writer.PutStr("Process  : ");
+        writer.PutStr(m_resolver.ExeName()[0] ? m_resolver.ExeName() : "unknown");
+        writer.PutStr(" (pid=");
+        writer.PutDec(static_cast<uint64>(::GetCurrentProcessId()));
+        writer.PutStr(", tid=");
+        writer.PutDec(tid > 0 ? static_cast<uint64>(tid) : 0ULL);
+        writer.PutStr(")\n");
+
+        DWORD exc_code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+        uintptr_t exc_addr = (ep && ep->ExceptionRecord)
+                                 ? reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)
+                                 : 0;
+        writer.PutStr("Exception: ");
+        writer.PutHex(exc_code, 8);
+        writer.PutStr(" (");
+        writer.PutStr(WinExceptionName(exc_code));
+        writer.PutStr(") addr=");
+        writer.PutHex(exc_addr, sizeof(uintptr_t) * 2);
+        writer.PutChar('\n');
+
+        if (regs.has_pc || regs.has_lr || regs.has_sp || regs.has_fp)
+        {
+            writer.PutStr("Regs     :");
+            if (regs.has_pc)
+            {
+                writer.PutStr(" pc=");
+                writer.PutHex(regs.pc, sizeof(uintptr_t) * 2);
+            }
+            if (regs.has_lr)
+            {
+                writer.PutStr(" lr=");
+                writer.PutHex(regs.lr, sizeof(uintptr_t) * 2);
+            }
+            if (regs.has_sp)
+            {
+                writer.PutStr(" sp=");
+                writer.PutHex(regs.sp, sizeof(uintptr_t) * 2);
+            }
+            if (regs.has_fp)
+            {
+                writer.PutStr(" fp=");
+                writer.PutHex(regs.fp, sizeof(uintptr_t) * 2);
+            }
+            writer.PutChar('\n');
+        }
+
+        writer.PutStr("---------------------------------------------------------\n");
+        writer.PutStr("Stack Trace (");
+        writer.PutDec(static_cast<uint64>(count));
+        writer.PutStr(" frames, unwinder=");
+        writer.PutStr(StackUnwinder::BackendName());
+        writer.PutStr("):\n");
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            uintptr_t addr = reinterpret_cast<uintptr_t>(frames[i]);
+            ResolvedFrame rf;
+            m_resolver.Resolve(addr, rf);
+
+            writer.PutStr("  #");
+            writer.PutDecPad(static_cast<uint64>(i), 2);
+            writer.PutChar(' ');
+            writer.PutHex(addr, sizeof(uintptr_t) * 2);
+            if (rf.matched)
+            {
+                writer.PutStr(" [");
+                writer.PutStr(rf.module_name);
+                writer.PutStr(" + ");
+                writer.PutHex(rf.file_offset, 0);
+                writer.PutChar(']');
+            }
+            else
+            {
+                writer.PutStr(" [<unknown>]");
+            }
+            writer.PutChar('\n');
+        }
+
+        writer.PutStr("=========================================================\n");
+        writer.Flush();
+    }
+
+    if (crash_handle != INVALID_HANDLE_VALUE)
+    {
+        ::FlushFileBuffers(crash_handle);
+        ::CloseHandle(crash_handle);
+    }
+
+    return m_old_filter ? m_old_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
 #endif
 
