@@ -31,6 +31,7 @@ public:
     LogLevel GetConsoleLevel() const;
     void SetFileLevel(LogLevel level);
     LogLevel GetFileLevel() const;
+    void SetCrashHandlerEnabled(bool enabled);
 
     void Write(LogLevel level,
                const char* file,
@@ -41,6 +42,10 @@ public:
 
     void Flush();
     int32 LastIoError() const;
+    void DumpBacktrace(const char* file,
+                       const char* func,
+                       int line,
+                       const char* tag);
     void FatalAndAbort(const char* file,
                        const char* func,
                        int line,
@@ -57,6 +62,11 @@ private:
     bool EnsureOpenForDate(const std::string& date_key);
     bool WriteRecord(const LogRecord& record);
     bool TryCleanup(const std::string& date_key, const std::string& active_path = std::string());
+    void DispatchRecord(LogLevel level,
+                        const char* file,
+                        const char* func,
+                        int line,
+                        const std::string& message);
     void EnqueueRecord(LogRecord& record);
     void ReportIoError(int error);
     void WriteConsole(const LogRecord& record);

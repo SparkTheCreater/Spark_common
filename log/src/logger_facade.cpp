@@ -1,5 +1,7 @@
 #include "internal/logger_facade.h"
+#include "internal/crash_handler.h"
 #include "internal/fs_util.h"
+#include "internal/stack_unwinder.h"
 #include "internal/time_util.h"
 
 #include "comm_thread.h"
@@ -79,6 +81,8 @@ LoggerFacade::LoggerFacade()
     , m_last_error_report_ms(0)
 {
     memset(&m_config, 0, sizeof(m_config));
+    // 确保 CrashHandler 在 LoggerFacade 之前构造，防止进程退出时静态析构逆序问题
+    (void)CrashHandler::Instance();
 }
 
 LoggerFacade::~LoggerFacade()
@@ -171,6 +175,10 @@ int32 LoggerFacade::Init(const CommLogConfig& config)
         m_retention.Configure(saved_max_bytes, saved_keep_days);
         return RET_ERROR;
     }
+    if (CrashHandler::Instance().IsEnabled())
+    {
+        CrashHandler::Instance().Install(m_log_dir);
+    }
     return RET_OK;
 }
 
@@ -200,6 +208,7 @@ void LoggerFacade::Fini()
         ReportIoError(errno);
     }
     m_dispatcher.Complete(m_dispatcher.LastSequence());
+    CrashHandler::Instance().Uninstall();
 }
 
 void LoggerFacade::SetLevel(LogLevel level)
@@ -234,6 +243,24 @@ LogLevel LoggerFacade::GetFileLevel() const
     return m_file_level.load();
 }
 
+void LoggerFacade::SetCrashHandlerEnabled(bool enabled)
+{
+    std::lock_guard<std::mutex> guard(m_state_mutex);
+    CrashHandler::Instance().SetEnabled(enabled);
+    if (!m_running.load())
+    {
+        return;
+    }
+    if (enabled)
+    {
+        CrashHandler::Instance().Install(m_log_dir);
+    }
+    else
+    {
+        CrashHandler::Instance().Uninstall();
+    }
+}
+
 void LoggerFacade::Write(LogLevel level,
                          const char* file,
                          const char* func,
@@ -256,32 +283,28 @@ void LoggerFacade::Write(LogLevel level,
         return;
     }
 
-    LogRecord record;
-    record.level = level;
-    record.timestamp_ms = TimeUtil::NowMs();
-    record.line = line;
-    record.file = file ? file : "";
-    record.func = func ? func : "";
-    record.message = message;
-    record.date_key = TimeUtil::DateKey(TimeUtil::ToLocalTime(record.timestamp_ms));
-
-    LogLevel console_level = m_console_level.load();
-    LogLevel file_level = m_file_level.load();
-    if (console_level == LOG_LEVEL_NONE && file_level == LOG_LEVEL_NONE)
-    {
-        return;
-    }
-
-    if (level >= console_level)
-    {
-        WriteConsole(record);
-    }
-    if (level >= file_level)
-    {
-        EnqueueRecord(record);
-    }
+    DispatchRecord(level, file, func, line, message);
 }
 
+COMM_LOG_NOINLINE
+void LoggerFacade::DumpBacktrace(const char* file,
+                                 const char* func,
+                                 int line,
+                                 const char* tag)
+{
+    std::string bt = CrashHandler::Instance().FormatCurrentBacktrace(tag, 2);
+    COMM_LOG_PREVENT_TAIL_CALL();
+    if (!m_running.load())
+    {
+        std::lock_guard<std::mutex> guard(m_console_mutex);
+        fprintf(stderr, "%s\n", bt.c_str());
+        fflush(stderr);
+        return;
+    }
+    DispatchRecord(LOG_LEVEL_WARN, file, func, line, bt);
+}
+
+COMM_LOG_NOINLINE
 void LoggerFacade::FatalAndAbort(const char* file,
                                  const char* func,
                                  int line,
@@ -292,6 +315,13 @@ void LoggerFacade::FatalAndAbort(const char* file,
     if (!FormatMessage(format, args, message))
     {
         message = "failed to format fatal log";
+    }
+    std::string bt = CrashHandler::Instance().FormatCurrentBacktrace("LOG_FATAL", 2);
+    COMM_LOG_PREVENT_TAIL_CALL();
+    if (!bt.empty())
+    {
+        message.push_back('\n');
+        message.append(bt);
     }
 
     LogRecord record;
@@ -314,7 +344,9 @@ void LoggerFacade::FatalAndAbort(const char* file,
         m_dispatcher.Stop();
         Flush();
     }
+    CrashHandler::Instance().MarkFatalAbortThread();
     g_fatal_abort();
+    CrashHandler::Instance().ClearFatalAbortThread();
 }
 
 int32 LoggerFacade::LastIoError() const
@@ -499,6 +531,38 @@ bool LoggerFacade::TryCleanup(const std::string& date_key, const std::string& ac
 {
     m_retention.SetCurrentDateKey(date_key);
     return m_retention.Cleanup(m_log_dir, active_path);
+}
+
+void LoggerFacade::DispatchRecord(LogLevel level,
+                                  const char* file,
+                                  const char* func,
+                                  int line,
+                                  const std::string& message)
+{
+    LogRecord record;
+    record.level = level;
+    record.timestamp_ms = TimeUtil::NowMs();
+    record.line = line;
+    record.file = file ? file : "";
+    record.func = func ? func : "";
+    record.message = message;
+    record.date_key = TimeUtil::DateKey(TimeUtil::ToLocalTime(record.timestamp_ms));
+
+    LogLevel console_level = m_console_level.load();
+    LogLevel file_level = m_file_level.load();
+    if (console_level == LOG_LEVEL_NONE && file_level == LOG_LEVEL_NONE)
+    {
+        return;
+    }
+
+    if (level >= console_level)
+    {
+        WriteConsole(record);
+    }
+    if (level >= file_level)
+    {
+        EnqueueRecord(record);
+    }
 }
 
 void LoggerFacade::EnqueueRecord(LogRecord& record)
