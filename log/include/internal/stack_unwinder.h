@@ -7,6 +7,17 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define COMM_LOG_NOINLINE __attribute__((noinline))
 #define COMM_LOG_PREVENT_TAIL_CALL() __asm__ volatile("" ::: "memory")
+#elif defined(_MSC_VER)
+#define COMM_LOG_NOINLINE __declspec(noinline)
+namespace comm_log
+{
+inline void PreventTailCallBarrier()
+{
+    static volatile unsigned char guard = 0;
+    (void)guard;
+}
+}
+#define COMM_LOG_PREVENT_TAIL_CALL() comm_log::PreventTailCallBarrier()
 #else
 #define COMM_LOG_NOINLINE
 #define COMM_LOG_PREVENT_TAIL_CALL() ((void)0)
@@ -37,7 +48,7 @@ public:
     static void Warmup();
 
     /**
-     * 捕获当前线程调用栈地址（异步信号安全路径，无堆分配、无锁）。
+     * 捕获当前线程调用栈地址（Linux/macOS 异步信号安全路径，Windows 使用 CaptureStackBackTrace）。
      * @param frames      输出地址数组
      * @param max_frames  数组最大容量
      * @param skip_frames 额外跳过的上层栈帧数（不含本函数自身）
@@ -46,7 +57,7 @@ public:
     static size_t Capture(void** frames, size_t max_frames, size_t skip_frames);
 
     /**
-     * 从信号处理器传入的 ucontext_t 指针提取关键寄存器。
+     * 从信号处理器传入的 ucontext_t（Linux/macOS）或 CONTEXT（Windows）提取关键寄存器。
      */
     static void ExtractRegisters(const void* ucontext_ptr, ArchRegisters& regs);
 

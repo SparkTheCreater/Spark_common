@@ -1,4 +1,4 @@
-#if !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
 
@@ -16,6 +16,14 @@
 #else
 #include <execinfo.h>
 #endif
+#elif defined(__APPLE__)
+#include <execinfo.h>
+#include <sys/ucontext.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace comm_log
@@ -59,8 +67,8 @@ _Unwind_Reason_Code GccUnwindCallback(struct _Unwind_Context* context, void* arg
 
 void StackUnwinder::Warmup()
 {
-#if defined(__linux__)
-    // 提前在正常上下文触发 libgcc_s 加载与各后端 PLT 延迟绑定，防止首次发生在信号处理器内导致死锁
+#if defined(__linux__) || defined(__APPLE__)
+    // 提前在正常上下文触发 libgcc_s / dyld 加载与符号解析，防止首次发生在信号处理器内导致死锁
     void* dummy[4];
     (void)Capture(dummy, 4, 0);
     COMM_LOG_PREVENT_TAIL_CALL();
@@ -145,6 +153,52 @@ size_t StackUnwinder::Capture(void** frames, size_t max_frames, size_t skip_fram
     }
     return copy_count;
 #endif
+#elif defined(__APPLE__)
+    static const size_t kRawBufferMax = 96;
+    void* raw_frames[kRawBufferMax];
+    size_t total_skip = skip_frames + 1;
+    size_t want = max_frames + total_skip;
+    if (want > kRawBufferMax)
+    {
+        want = kRawBufferMax;
+    }
+    int raw_count = ::backtrace(raw_frames, static_cast<int>(want));
+    if (raw_count <= 0)
+    {
+        return 0;
+    }
+    size_t count = static_cast<size_t>(raw_count);
+    if (count <= total_skip)
+    {
+        return 0;
+    }
+    size_t copy_count = count - total_skip;
+    if (copy_count > max_frames)
+    {
+        copy_count = max_frames;
+    }
+    for (size_t i = 0; i < copy_count; ++i)
+    {
+        frames[i] = raw_frames[total_skip + i];
+    }
+    return copy_count;
+#elif defined(_WIN32)
+    static const size_t kWinMaxTotalFrames = 62;
+    size_t total_skip = skip_frames + 1;
+    if (total_skip >= kWinMaxTotalFrames)
+    {
+        return 0;
+    }
+    size_t cap = max_frames;
+    if (total_skip + cap > kWinMaxTotalFrames)
+    {
+        cap = kWinMaxTotalFrames - total_skip;
+    }
+    USHORT captured = ::CaptureStackBackTrace(static_cast<DWORD>(total_skip),
+                                              static_cast<DWORD>(cap),
+                                              frames,
+                                              NULL);
+    return static_cast<size_t>(captured);
 #else
     (void)skip_frames;
     return 0;
@@ -154,11 +208,11 @@ size_t StackUnwinder::Capture(void** frames, size_t max_frames, size_t skip_fram
 void StackUnwinder::ExtractRegisters(const void* ucontext_ptr, ArchRegisters& regs)
 {
     memset(&regs, 0, sizeof(regs));
-#if defined(__linux__)
     if (!ucontext_ptr)
     {
         return;
     }
+#if defined(__linux__)
     const ucontext_t* uc = static_cast<const ucontext_t*>(ucontext_ptr);
 #if defined(__aarch64__)
     regs.pc = static_cast<uint64>(uc->uc_mcontext.pc);
@@ -195,6 +249,59 @@ void StackUnwinder::ExtractRegisters(const void* ucontext_ptr, ArchRegisters& re
 #else
     (void)uc;
 #endif
+#elif defined(__APPLE__)
+    const ucontext_t* uc = static_cast<const ucontext_t*>(ucontext_ptr);
+    if (!uc->uc_mcontext)
+    {
+        return;
+    }
+#if defined(__arm64__) || defined(__aarch64__)
+    regs.pc = static_cast<uint64>(uc->uc_mcontext->__ss.__pc);
+    regs.lr = static_cast<uint64>(uc->uc_mcontext->__ss.__lr);
+    regs.sp = static_cast<uint64>(uc->uc_mcontext->__ss.__sp);
+    regs.fp = static_cast<uint64>(uc->uc_mcontext->__ss.__fp);
+    regs.has_pc = true;
+    regs.has_lr = true;
+    regs.has_sp = true;
+    regs.has_fp = true;
+#elif defined(__x86_64__)
+    regs.pc = static_cast<uint64>(uc->uc_mcontext->__ss.__rip);
+    regs.sp = static_cast<uint64>(uc->uc_mcontext->__ss.__rsp);
+    regs.fp = static_cast<uint64>(uc->uc_mcontext->__ss.__rbp);
+    regs.has_pc = true;
+    regs.has_sp = true;
+    regs.has_fp = true;
+#else
+    (void)uc;
+#endif
+#elif defined(_WIN32)
+    const CONTEXT* ctx = static_cast<const CONTEXT*>(ucontext_ptr);
+#if defined(_M_X64) || defined(__x86_64__)
+    regs.pc = static_cast<uint64>(ctx->Rip);
+    regs.sp = static_cast<uint64>(ctx->Rsp);
+    regs.fp = static_cast<uint64>(ctx->Rbp);
+    regs.has_pc = true;
+    regs.has_sp = true;
+    regs.has_fp = true;
+#elif defined(_M_IX86) || defined(__i386__)
+    regs.pc = static_cast<uint64>(ctx->Eip);
+    regs.sp = static_cast<uint64>(ctx->Esp);
+    regs.fp = static_cast<uint64>(ctx->Ebp);
+    regs.has_pc = true;
+    regs.has_sp = true;
+    regs.has_fp = true;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    regs.pc = static_cast<uint64>(ctx->Pc);
+    regs.lr = static_cast<uint64>(ctx->Lr);
+    regs.sp = static_cast<uint64>(ctx->Sp);
+    regs.fp = static_cast<uint64>(ctx->Fp);
+    regs.has_pc = true;
+    regs.has_lr = true;
+    regs.has_sp = true;
+    regs.has_fp = true;
+#else
+    (void)ctx;
+#endif
 #else
     (void)ucontext_ptr;
 #endif
@@ -210,6 +317,10 @@ const char* StackUnwinder::BackendName()
 #else
     return "execinfo";
 #endif
+#elif defined(__APPLE__)
+    return "execinfo";
+#elif defined(_WIN32)
+    return "win32-capture";
 #else
     return "stub";
 #endif
